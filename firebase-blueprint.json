@@ -1,0 +1,168 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated MemoryFlow user profile metadata.",
+      "type": "object",
+      "properties": {
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "photoUrl": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["displayName", "email", "updatedAt"]
+    },
+    "MemoryItem": {
+      "title": "MemoryItem",
+      "description": "Captured URL, screenshot, note, or Google Keep import enriched by the Silent Librarian.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "type": { "type": "string", "enum": ["url", "image", "text", "keep", "document", "audio"] },
+        "title": { "type": "string" },
+        "rawUrl": { "type": "string" },
+        "sourceDomain": { "type": "string" },
+        "rawText": { "type": "string" },
+        "imageUrl": { "type": "string" },
+        "imageBase64Thumbnail": { "type": "string" },
+        "userWhisper": { "type": "string" },
+        "aiSummary": { "type": "string" },
+        "aestheticOrTone": { "type": "string" },
+        "concepts": { "type": "array", "items": { "type": "string" } },
+        "entities": { "type": "array", "items": { "type": "string" } },
+        "nuggets": { "type": "array", "items": { "type": "string" } },
+        "relatedItemIds": { "type": "array", "items": { "type": "string" } },
+        "relatedBridges": { "type": "array", "items": { "type": "string" } },
+        "enrichmentStatus": { "type": "string", "enum": ["pending", "enriched", "failed"] },
+        "bookmarked": { "type": "boolean" },
+        "categoryId": { "type": "string" },
+        "categoryName": { "type": "string" },
+        "intent": { "type": "string", "enum": ["inspiration", "reference", "idea", "action", "reflection"] },
+        "classificationConfidence": { "type": "number" },
+        "classificationState": { "type": "string", "enum": ["unclassified", "auto_applied", "needs_review", "user_confirmed"] },
+        "classificationLocked": { "type": "boolean" },
+        "suggestedProjectId": { "type": "string" },
+        "suggestedProjectReason": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "type", "title", "aiSummary", "enrichmentStatus", "bookmarked", "createdAt", "updatedAt"]
+    },
+    "ProjectLens": {
+      "title": "ProjectLens",
+      "description": "Active creative project or rough idea lens with AI-surfaced archive bridges.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "subtitle": { "type": "string" },
+        "brainDump": { "type": "string" },
+        "notes": { "type": "array", "items": { "type": "string" } },
+        "status": { "type": "string", "enum": ["in_progress", "idea", "completed"] },
+        "coverStyle": { "type": "string", "enum": ["studio", "runner", "travel", "minimal", "forest", "sunset"] },
+        "aiSynthesis": { "type": "string" },
+        "matchedItemIds": { "type": "array", "items": { "type": "string" } },
+        "matchedBridges": { "type": "array", "items": { "type": "string" } },
+        "pinnedItemIds": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "status", "coverStyle", "createdAt", "updatedAt"]
+    },
+    "MemoryCollision": {
+      "title": "MemoryCollision",
+      "description": "Serendipitous synthesis pairing two contrasting items from the user's archive.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "itemAId": { "type": "string" },
+        "itemATitle": { "type": "string" },
+        "itemBId": { "type": "string" },
+        "itemBTitle": { "type": "string" },
+        "headline": { "type": "string" },
+        "synthesis": { "type": "string" },
+        "conceptTags": { "type": "array", "items": { "type": "string" } },
+        "dismissed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "itemAId", "itemBId", "headline", "synthesis", "dismissed", "createdAt"]
+    },
+    "WorldChatMessage": {
+      "title": "WorldChatMessage",
+      "description": "Grounded conversational turn in Talk to Your World.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "threadId": { "type": "string" },
+        "role": { "type": "string", "enum": ["user", "model"] },
+        "text": { "type": "string" },
+        "citedItemIds": { "type": "array", "items": { "type": "string" } },
+        "ideaTitle": { "type": "string" },
+        "ideaBody": { "type": "string" },
+        "ideaTags": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "role", "text", "createdAt"]
+    },
+    "ChatThreadMeta": {
+      "title": "ChatThreadMeta",
+      "description": "Synced custom title and pinned status for a Talk to Your World conversation thread.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "threadId": { "type": "string" },
+        "customTitle": { "type": "string" },
+        "pinned": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "threadId", "pinned", "updatedAt"]
+    },
+    "SmartCategory": {
+      "title": "SmartCategory",
+      "description": "AI-emergent semantic cluster discovered from the user's memory archive.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "iconKey": { "type": "string", "enum": ["sparkles", "architecture", "lightbulb", "palette", "book", "compass", "code", "leaf", "heart", "folder"] },
+        "colorToken": { "type": "string", "enum": ["forest", "amber", "lavender", "sage", "terracotta", "slate"] },
+        "keywords": { "type": "array", "items": { "type": "string" } },
+        "userEdited": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "iconKey", "colorToken", "userEdited", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile root document."
+    },
+    "/users/{userId}/items/{itemId}": {
+      "schema": { "$ref": "#/entities/MemoryItem" },
+      "description": "User's private enriched memory archive items."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/ProjectLens" },
+      "description": "User's private Project Lenses and ideas."
+    },
+    "/users/{userId}/collisions/{collisionId}": {
+      "schema": { "$ref": "#/entities/MemoryCollision" },
+      "description": "User's private Discover collisions."
+    },
+    "/users/{userId}/chat_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/WorldChatMessage" },
+      "description": "User's private Talk to Your World chat history."
+    },
+    "/users/{userId}/chat_threads/{threadId}": {
+      "schema": { "$ref": "#/entities/ChatThreadMeta" },
+      "description": "User's private chat thread metadata (custom titles and pinned state)."
+    },
+    "/users/{userId}/smart_categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/SmartCategory" },
+      "description": "User's AI-emergent Smart Clusters."
+    }
+  }
+}

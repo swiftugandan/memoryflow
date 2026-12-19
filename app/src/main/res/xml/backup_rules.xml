@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Firestore is the authenticated cloud source of truth; exclude private local caches and photos. -->
+    <exclude domain="database" path="memoryflow_semantic_cache.db" />
+    <exclude domain="database" path="memoryflow_semantic_cache.db-wal" />
+    <exclude domain="database" path="memoryflow_semantic_cache.db-shm" />
+    <exclude domain="file" path="high_res_images" />
+    <exclude domain="file" path="models" />
+    <exclude domain="file" path="datastore" />
+    <exclude domain="sharedpref" path="." />
+</full-backup-content>

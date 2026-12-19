@@ -1,0 +1,229 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidTimestamp(val) {
+      return val is timestamp && val <= request.time;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalList(data, field, maxLen) {
+      return !(field in data) || (data[field] is list && data[field].size() <= maxLen);
+    }
+
+    function isOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isOptionalConfidence(data, field) {
+      return !(field in data) || ((data[field] is float || data[field] is int) && data[field] >= 0.0 && data[field] <= 1.0);
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasOnly(['displayName', 'email', 'photoUrl', 'updatedAt'])
+        && data.displayName is string && data.displayName.size() > 0 && data.displayName.size() <= 160
+        && data.email is string && data.email.size() <= 254
+        && isOptionalString(data, 'photoUrl', 2000)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMemoryItem(data, userId) {
+      return data.keys().hasOnly([
+          'userId', 'type', 'title', 'rawUrl', 'sourceDomain', 'rawText',
+          'imageUrl', 'imageBase64Thumbnail', 'userWhisper', 'aiSummary',
+          'aestheticOrTone', 'concepts', 'entities', 'nuggets',
+          'relatedItemIds', 'relatedBridges', 'enrichmentStatus',
+          'bookmarked', 'categoryId', 'categoryName', 'intent',
+          'classificationConfidence', 'classificationState', 'classificationLocked',
+          'suggestedProjectId', 'suggestedProjectReason', 'createdAt', 'updatedAt'
+        ])
+        && data.userId == userId
+        && data.type in ['url', 'image', 'text', 'keep', 'document', 'audio']
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 200
+        && isOptionalString(data, 'rawUrl', 2000)
+        && isOptionalString(data, 'sourceDomain', 120)
+        && isOptionalString(data, 'rawText', 12000)
+        && isOptionalString(data, 'imageUrl', 2000)
+        && isOptionalString(data, 'imageBase64Thumbnail', 300000)
+        && isOptionalString(data, 'userWhisper', 500)
+        && data.aiSummary is string && data.aiSummary.size() <= 2000
+        && isOptionalString(data, 'aestheticOrTone', 160)
+        && isOptionalList(data, 'concepts', 12)
+        && isOptionalList(data, 'entities', 12)
+        && isOptionalList(data, 'nuggets', 8)
+        && isOptionalList(data, 'relatedItemIds', 6)
+        && isOptionalList(data, 'relatedBridges', 6)
+        && data.enrichmentStatus in ['pending', 'enriched', 'failed']
+        && data.bookmarked is bool
+        && isOptionalString(data, 'categoryId', 128)
+        && isOptionalString(data, 'categoryName', 80)
+        && (!('intent' in data) || data.intent in ['inspiration', 'reference', 'idea', 'action', 'reflection'])
+        && isOptionalConfidence(data, 'classificationConfidence')
+        && (!('classificationState' in data) || data.classificationState in ['unclassified', 'auto_applied', 'needs_review', 'user_confirmed'])
+        && isOptionalBool(data, 'classificationLocked')
+        && isOptionalString(data, 'suggestedProjectId', 128)
+        && isOptionalString(data, 'suggestedProjectReason', 400)
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidProjectLens(data, userId) {
+      return data.keys().hasOnly([
+          'userId', 'title', 'subtitle', 'brainDump', 'notes', 'status',
+          'coverStyle', 'aiSynthesis', 'matchedItemIds', 'matchedBridges',
+          'pinnedItemIds', 'createdAt', 'updatedAt'
+        ])
+        && data.userId == userId
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 140
+        && isOptionalString(data, 'subtitle', 240)
+        && isOptionalString(data, 'brainDump', 8000)
+        && isOptionalList(data, 'notes', 50)
+        && data.status in ['in_progress', 'idea', 'completed']
+        && data.coverStyle in ['studio', 'runner', 'travel', 'minimal', 'forest', 'sunset']
+        && isOptionalString(data, 'aiSynthesis', 1500)
+        && isOptionalList(data, 'matchedItemIds', 10)
+        && isOptionalList(data, 'matchedBridges', 10)
+        && isOptionalList(data, 'pinnedItemIds', 40)
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCollision(data, userId) {
+      return data.keys().hasOnly([
+          'userId', 'itemAId', 'itemATitle', 'itemBId', 'itemBTitle',
+          'headline', 'synthesis', 'conceptTags', 'dismissed', 'createdAt'
+        ])
+        && data.userId == userId
+        && data.itemAId is string && data.itemAId.size() > 0 && data.itemAId.size() <= 128
+        && isOptionalString(data, 'itemATitle', 160)
+        && data.itemBId is string && data.itemBId.size() > 0 && data.itemBId.size() <= 128
+        && isOptionalString(data, 'itemBTitle', 160)
+        && data.headline is string && data.headline.size() > 0 && data.headline.size() <= 200
+        && data.synthesis is string && data.synthesis.size() > 0 && data.synthesis.size() <= 1500
+        && isOptionalList(data, 'conceptTags', 8)
+        && data.dismissed is bool
+        && isValidTimestamp(data.createdAt);
+    }
+
+    function isValidChatMessage(data, userId) {
+      return data.keys().hasOnly([
+          'userId', 'threadId', 'role', 'text', 'citedItemIds',
+          'ideaTitle', 'ideaBody', 'ideaTags', 'createdAt'
+        ])
+        && data.userId == userId
+        && isOptionalString(data, 'threadId', 64)
+        && data.role in ['user', 'model']
+        && data.text is string && data.text.size() > 0 && data.text.size() <= 6000
+        && isOptionalList(data, 'citedItemIds', 8)
+        && isOptionalString(data, 'ideaTitle', 160)
+        && isOptionalString(data, 'ideaBody', 2000)
+        && isOptionalList(data, 'ideaTags', 8)
+        && isValidTimestamp(data.createdAt);
+    }
+
+    function isValidChatThreadMeta(data, userId) {
+      return data.keys().hasOnly([
+          'userId', 'threadId', 'customTitle', 'pinned', 'updatedAt'
+        ])
+        && data.userId == userId
+        && data.threadId is string && data.threadId.size() > 0 && data.threadId.size() <= 64
+        && isOptionalString(data, 'customTitle', 120)
+        && data.pinned is bool
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSmartCategory(data, userId) {
+      return data.keys().hasOnly([
+          'userId', 'name', 'description', 'iconKey', 'colorToken',
+          'keywords', 'userEdited', 'createdAt', 'updatedAt'
+        ])
+        && data.userId == userId
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 60
+        && isOptionalString(data, 'description', 240)
+        && data.iconKey in ['sparkles', 'architecture', 'lightbulb', 'palette', 'book', 'compass', 'code', 'leaf', 'heart', 'folder']
+        && data.colorToken in ['forest', 'amber', 'lavender', 'sage', 'terracotta', 'slate']
+        && isOptionalList(data, 'keywords', 10)
+        && data.userEdited is bool
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId) && isValidUserProfile(request.resource.data);
+      allow delete: if isOwner(userId);
+
+      match /items/{itemId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidMemoryItem(request.resource.data, userId);
+        allow update: if isOwner(userId)
+          && isValidMemoryItem(request.resource.data, userId)
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(userId);
+      }
+
+      match /projects/{projectId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidProjectLens(request.resource.data, userId);
+        allow update: if isOwner(userId)
+          && isValidProjectLens(request.resource.data, userId)
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(userId);
+      }
+
+      match /collisions/{collisionId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidCollision(request.resource.data, userId);
+        allow update: if isOwner(userId)
+          && isValidCollision(request.resource.data, userId)
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(userId);
+      }
+
+      match /chat_messages/{messageId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidChatMessage(request.resource.data, userId);
+        allow update: if false;
+        allow delete: if isOwner(userId);
+      }
+
+      match /chat_threads/{threadId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidChatThreadMeta(request.resource.data, userId);
+        allow update: if isOwner(userId)
+          && isValidChatThreadMeta(request.resource.data, userId)
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.threadId == resource.data.threadId;
+        allow delete: if isOwner(userId);
+      }
+
+      match /smart_categories/{categoryId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidSmartCategory(request.resource.data, userId);
+        allow update: if isOwner(userId)
+          && isValidSmartCategory(request.resource.data, userId)
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "MemoryFlow",
+  "description": "An intelligent personal memory engine for frictionless capture, automatic multimodal enrichment, live project lenses, and conversational synthesis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

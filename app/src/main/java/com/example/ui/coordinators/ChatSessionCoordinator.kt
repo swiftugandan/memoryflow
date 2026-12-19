@@ -1,0 +1,442 @@
+package com.example.ui.coordinators
+
+import android.graphics.Bitmap
+import android.util.Log
+import com.example.ai.WorldChatAgent
+import com.example.ai.WorldChatEvent
+import com.example.ai.WorldChatReply
+import com.example.core.FirestoreErrorHandler
+import com.example.data.ChatThreadMeta
+import com.example.data.ChatThreadSummary
+import com.example.data.DEFAULT_CHAT_THREAD_ID
+import com.example.data.MemoryItem
+import com.example.data.MemoryRepository
+import com.example.data.ProjectLens
+import com.example.data.SmartCategory
+import com.example.data.UiState
+import com.example.data.WorldChatMessage
+import com.example.ui.ChatStreamingState
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+private const val CHAT_COORD_TAG = "ChatSessionCoordinator"
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ChatSessionCoordinator(
+    private val currentUserId: String,
+    private val repository: MemoryRepository,
+    private val chatAgent: WorldChatAgent,
+    private val scope: CoroutineScope,
+    private val itemsState: StateFlow<UiState<List<MemoryItem>>>,
+    private val projectsState: StateFlow<UiState<List<ProjectLens>>>,
+    private val chatState: StateFlow<UiState<List<WorldChatMessage>>>,
+    private val chatThreadMetasState: StateFlow<UiState<List<ChatThreadMeta>>>,
+    private val currentItems: () -> List<MemoryItem>,
+    private val currentProjects: () -> List<ProjectLens>,
+    private val currentSmartCategories: () -> List<SmartCategory>,
+    private val currentChat: () -> List<WorldChatMessage>,
+    private val vectorsSnapshot: () -> Map<String, FloatArray>,
+    private val embedQuery: suspend (String) -> FloatArray?,
+    private val postFeedback: (message: String, isError: Boolean) -> Unit
+) {
+
+    private val _activeThreadId = MutableStateFlow(DEFAULT_CHAT_THREAD_ID)
+    val activeThreadId: StateFlow<String> = _activeThreadId.asStateFlow()
+
+    val activeChatState: StateFlow<UiState<List<WorldChatMessage>>> = activeThreadId
+        .flatMapLatest { threadId ->
+            if (threadId == DEFAULT_CHAT_THREAD_ID) {
+                combine(
+                    repository.observeChatMessagesForThread(currentUserId, DEFAULT_CHAT_THREAD_ID),
+                    chatState
+                ) { threadRes, globalRes ->
+                    when {
+                        threadRes is UiState.Success && globalRes is UiState.Success -> {
+                            val legacy = globalRes.data.filter { it.normalizedThreadId() == DEFAULT_CHAT_THREAD_ID }
+                            val merged = (threadRes.data + legacy)
+                                .distinctBy { it.id }
+                                .sortedBy { it.createdAt?.toDate()?.time ?: Long.MAX_VALUE }
+                            UiState.Success(merged)
+                        }
+                        threadRes is UiState.Success -> threadRes
+                        globalRes is UiState.Success -> UiState.Success(
+                            globalRes.data.filter { it.normalizedThreadId() == DEFAULT_CHAT_THREAD_ID }
+                        )
+                        threadRes is UiState.Error -> threadRes
+                        else -> UiState.Loading
+                    }
+                }
+            } else {
+                repository.observeChatMessagesForThread(currentUserId, threadId)
+            }
+        }
+        .safeUiState("active_chat_thread")
+
+    val chatThreads: StateFlow<List<ChatThreadSummary>> = combine(
+        chatState,
+        activeThreadId,
+        chatThreadMetasState
+    ) { state, currentThread, metasState ->
+        val messages = (state as? UiState.Success)?.data.orEmpty()
+        val metasById = (metasState as? UiState.Success)?.data.orEmpty().associateBy { it.threadId }
+        val grouped = messages.groupBy { it.normalizedThreadId() }
+        val summaries = grouped.map { (tid, msgs) ->
+            val firstUser = msgs.firstOrNull { it.role == "user" }?.text?.trim()
+            val lastMsg = msgs.lastOrNull()
+            val meta = metasById[tid]
+            val defaultTitle = firstUser?.take(48)
+                ?: if (tid == DEFAULT_CHAT_THREAD_ID) "Main Conversation" else "Conversation"
+            ChatThreadSummary(
+                threadId = tid,
+                title = meta?.customTitle?.takeIf { it.isNotBlank() } ?: defaultTitle,
+                lastMessagePreview = lastMsg?.text?.trim()?.take(80).orEmpty(),
+                messageCount = msgs.size,
+                updatedAtMillis = lastMsg?.createdAt?.toDate()?.time ?: 0L,
+                pinned = meta?.pinned == true,
+                customTitle = meta?.customTitle
+            )
+        }.sortedWith(
+            compareByDescending<ChatThreadSummary> { it.pinned }
+                .thenByDescending { it.updatedAtMillis }
+        ).toMutableList()
+
+        if (summaries.none { it.threadId == currentThread }) {
+            val meta = metasById[currentThread]
+            summaries.add(
+                0,
+                ChatThreadSummary(
+                    threadId = currentThread,
+                    title = meta?.customTitle?.takeIf { it.isNotBlank() } ?: "New Conversation",
+                    lastMessagePreview = "Start asking about your saved world...",
+                    messageCount = 0,
+                    updatedAtMillis = System.currentTimeMillis(),
+                    pinned = meta?.pinned == true,
+                    customTitle = meta?.customTitle
+                )
+            )
+        }
+        summaries.toList()
+    }.stateIn(scope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _chatStreamingState = MutableStateFlow(ChatStreamingState())
+    val chatStreamingState: StateFlow<ChatStreamingState> = _chatStreamingState.asStateFlow()
+
+    private var activeChatJob: Job? = null
+    private var lastFailedChatPrompt: String? = null
+    private var lastFailedThreadId: String? = null
+
+    fun startNewChatThread() {
+        stopChatGeneration(savePartial = false)
+        _activeThreadId.value = "thread_${System.currentTimeMillis()}"
+        _chatStreamingState.value = ChatStreamingState()
+        lastFailedChatPrompt = null
+        lastFailedThreadId = null
+    }
+
+    fun selectChatThread(threadId: String) {
+        if (threadId == _activeThreadId.value) return
+        stopChatGeneration(savePartial = false)
+        _activeThreadId.value = threadId
+        _chatStreamingState.value = ChatStreamingState()
+        lastFailedChatPrompt = null
+        lastFailedThreadId = null
+    }
+
+    fun askWorldAboutProject(project: ProjectLens) {
+        startNewChatThread()
+        val itemsById = currentItems().associateBy { it.id }
+        val pinnedTitles = project.pinnedItemIds
+            .mapNotNull { itemsById[it]?.title }
+            .take(5)
+        val prompt = buildString {
+            append("Let's explore my project \"${project.title}\".")
+            if (project.subtitle.isNotBlank()) {
+                append(" Focus: ${project.subtitle}.")
+            }
+            if (project.brainDump.isNotBlank()) {
+                append(" Context: ${project.brainDump.take(260)}")
+            }
+            if (pinnedTitles.isNotEmpty()) {
+                append(" Currently pinned saves: ${pinnedTitles.joinToString(", ") { "\"$it\"" }}.")
+            }
+            append(" Search my archive for hidden bridges, blind spots, and concrete next steps for this project.")
+        }
+        askWorld(prompt)
+    }
+
+    fun updateChatThreadMeta(threadId: String, customTitle: String?, pinned: Boolean) {
+        scope.launch {
+            repository.upsertChatThreadMeta(threadId, customTitle, pinned)
+                .onFailure { postFeedback("Could not update conversation.", true) }
+        }
+    }
+
+    fun askWorld(
+        question: String,
+        saveUserMessage: Boolean = true,
+        attachedBitmap: Bitmap? = null
+    ) {
+        val rawTrimmed = question.trim()
+        if ((rawTrimmed.isEmpty() && attachedBitmap == null) || _chatStreamingState.value.isStreaming) {
+            if (attachedBitmap != null) runCatching { attachedBitmap.recycle() }
+            return
+        }
+        val effectiveQuestion = rawTrimmed.ifBlank { "Analyze this attached image and connect it to my archive." }
+        val persistedUserText = if (attachedBitmap != null && rawTrimmed.isNotBlank()) {
+            "[Photo attached] $rawTrimmed"
+        } else if (attachedBitmap != null) {
+            "[Photo attached] Analyze this image against my archive"
+        } else {
+            rawTrimmed
+        }
+
+        val targetThreadId = _activeThreadId.value
+        activeChatJob?.cancel()
+        activeChatJob = scope.launch {
+            _chatStreamingState.value = ChatStreamingState(
+                isStreaming = true,
+                threadId = targetThreadId,
+                statusLabel = "Loading your saved world..."
+            )
+            lastFailedChatPrompt = null
+            lastFailedThreadId = null
+
+            if (itemsState.value is UiState.Loading) {
+                withTimeoutOrNull(4_000L) {
+                    itemsState.first { it !is UiState.Loading }
+                }
+            }
+            if (projectsState.value is UiState.Loading) {
+                withTimeoutOrNull(2_000L) {
+                    projectsState.first { it !is UiState.Loading }
+                }
+            }
+
+            val threadHistory = ((activeChatState.value as? UiState.Success)?.data
+                ?: currentChat().filter { it.normalizedThreadId() == targetThreadId })
+
+            if (saveUserMessage) {
+                val writeResult = repository.addChatMessage(
+                    role = "user",
+                    text = persistedUserText,
+                    threadId = targetThreadId
+                )
+                if (writeResult.isFailure) {
+                    val err = writeResult.exceptionOrNull()
+                    Log.e(CHAT_COORD_TAG, "Failed to persist user chat message", err)
+                    if (attachedBitmap != null) runCatching { attachedBitmap.recycle() }
+                    lastFailedChatPrompt = effectiveQuestion
+                    lastFailedThreadId = targetThreadId
+                    _chatStreamingState.value = ChatStreamingState(
+                        isStreaming = false,
+                        threadId = targetThreadId,
+                        errorMessage = "Could not send message (${err?.localizedMessage ?: "offline"}). Tap Retry.",
+                        canRetry = true
+                    )
+                    return@launch
+                }
+            }
+
+            try {
+                var finalReply: WorldChatReply? = null
+                chatAgent.streamAskWorld(
+                    question = effectiveQuestion,
+                    archive = currentItems(),
+                    projects = currentProjects(),
+                    smartCategories = currentSmartCategories(),
+                    threadHistory = threadHistory,
+                    itemVectors = vectorsSnapshot(),
+                    embedQuery = embedQuery,
+                    attachedBitmap = attachedBitmap
+                ).collect { event ->
+                    when (event) {
+                        is WorldChatEvent.GroundedContext -> {
+                            _chatStreamingState.update {
+                                it.copy(groundedCount = event.candidateCount)
+                            }
+                        }
+
+                        is WorldChatEvent.Status -> {
+                            _chatStreamingState.update {
+                                it.copy(statusLabel = event.label)
+                            }
+                        }
+
+                        is WorldChatEvent.ToolActivity -> {
+                            _chatStreamingState.update {
+                                it.copy(
+                                    statusLabel = event.summary,
+                                    toolSteps = (it.toolSteps + event.summary).distinct().takeLast(4)
+                                )
+                            }
+                        }
+
+                        is WorldChatEvent.TextDelta -> {
+                            _chatStreamingState.update {
+                                it.copy(
+                                    statusLabel = null,
+                                    partialReply = event.visibleText
+                                )
+                            }
+                        }
+
+                        is WorldChatEvent.Completed -> {
+                            finalReply = event.reply
+                        }
+                    }
+                }
+
+                val completed = finalReply
+                if (completed != null) {
+                    val saveReply = repository.addChatMessage(
+                        role = "model",
+                        text = completed.reply,
+                        threadId = targetThreadId,
+                        citedItemIds = completed.citedItemIds,
+                        ideaTitle = completed.ideaTitle,
+                        ideaBody = completed.ideaBody,
+                        ideaTags = completed.ideaTags
+                    )
+                    if (saveReply.isFailure) {
+                        Log.e(CHAT_COORD_TAG, "Failed to save AI chat reply", saveReply.exceptionOrNull())
+                        postFeedback("Reply generated, but failed to sync to cloud.", true)
+                    }
+                    _chatStreamingState.value = ChatStreamingState()
+                } else {
+                    lastFailedChatPrompt = effectiveQuestion
+                    lastFailedThreadId = targetThreadId
+                    _chatStreamingState.value = ChatStreamingState(
+                        isStreaming = false,
+                        threadId = targetThreadId,
+                        errorMessage = "Synthesis returned an empty response. Tap Retry to try again.",
+                        canRetry = true
+                    )
+                }
+            } catch (err: TimeoutCancellationException) {
+                Log.e(CHAT_COORD_TAG, "Talk to Your World synthesis timed out", err)
+                lastFailedChatPrompt = effectiveQuestion
+                lastFailedThreadId = targetThreadId
+                _chatStreamingState.value = ChatStreamingState(
+                    isStreaming = false,
+                    threadId = targetThreadId,
+                    errorMessage = "Synthesis timed out while searching your archive. Tap Retry to try again.",
+                    canRetry = true
+                )
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Exception) {
+                Log.e(CHAT_COORD_TAG, "Talk to Your World synthesis failed", err)
+                lastFailedChatPrompt = effectiveQuestion
+                lastFailedThreadId = targetThreadId
+                _chatStreamingState.value = ChatStreamingState(
+                    isStreaming = false,
+                    threadId = targetThreadId,
+                    errorMessage = err.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: "Could not synthesize your archive right now. Tap Retry to try again.",
+                    canRetry = true
+                )
+            } finally {
+                if (attachedBitmap != null && !attachedBitmap.isRecycled) {
+                    runCatching { attachedBitmap.recycle() }
+                }
+            }
+        }
+    }
+
+    fun stopChatGeneration(savePartial: Boolean = true) {
+        val current = _chatStreamingState.value
+        activeChatJob?.cancel()
+        activeChatJob = null
+        val partial = current.partialReply.trim()
+        val tid = current.threadId ?: _activeThreadId.value
+        _chatStreamingState.value = ChatStreamingState()
+        if (savePartial && current.isStreaming && partial.length >= 40) {
+            scope.launch {
+                repository.addChatMessage(
+                    role = "model",
+                    text = "$partial\n\n*(Stopped)*",
+                    threadId = tid
+                )
+            }
+        }
+    }
+
+    fun regenerateLastReply() {
+        if (_chatStreamingState.value.isStreaming) return
+        val tid = _activeThreadId.value
+        val threadMsgs = currentChat().filter { it.normalizedThreadId() == tid }
+        val lastModel = threadMsgs.lastOrNull { it.role == "model" }
+        val lastUser = threadMsgs.lastOrNull { it.role == "user" } ?: return
+
+        scope.launch {
+            if (lastModel != null && threadMsgs.lastOrNull()?.id == lastModel.id) {
+                repository.deleteChatMessage(lastModel.id)
+            }
+            askWorld(lastUser.text, saveUserMessage = false)
+        }
+    }
+
+    fun retryLastChatPrompt() {
+        val prompt = lastFailedChatPrompt ?: return
+        val tid = lastFailedThreadId ?: _activeThreadId.value
+        _activeThreadId.value = tid
+        val threadMsgs = currentChat().filter { it.normalizedThreadId() == tid }
+        val alreadyPersisted = threadMsgs.lastOrNull()?.let {
+            it.role == "user" && it.text.trim().equals(prompt.trim(), ignoreCase = true)
+        } == true
+        askWorld(prompt, saveUserMessage = !alreadyPersisted)
+    }
+
+    fun dismissChatError() {
+        _chatStreamingState.update { it.copy(errorMessage = null, canRetry = false) }
+        lastFailedChatPrompt = null
+        lastFailedThreadId = null
+    }
+
+    fun clearActiveChatThread() {
+        val tid = _activeThreadId.value
+        stopChatGeneration(savePartial = false)
+        scope.launch {
+            lastFailedChatPrompt = null
+            lastFailedThreadId = null
+            repository.clearChatThread(tid)
+                .onSuccess {
+                    repository.deleteChatThreadMeta(tid)
+                    postFeedback("Conversation cleared.", false)
+                }
+        }
+    }
+
+    private fun <T> Flow<UiState<T>>.safeUiState(tag: String): StateFlow<UiState<T>> =
+        this.catch { err ->
+            val firestoreErr = generateSequence(err) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreErr != null) {
+                FirestoreErrorHandler.logError("observe", tag, firestoreErr)
+                emit(UiState.Error(FirestoreErrorHandler.userMessage(firestoreErr)))
+            } else if (err is CancellationException) {
+                throw err
+            } else {
+                FirestoreErrorHandler.logError("observe", tag, err)
+                emit(UiState.Error(FirestoreErrorHandler.userMessage(err)))
+            }
+        }.stateIn(scope, SharingStarted.WhileSubscribed(5_000), UiState.Loading)
+}

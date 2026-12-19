@@ -1,0 +1,127 @@
+<resources>
+    <string name="app_name">MemoryFlow</string>
+
+    <!-- Top-level navigation -->
+    <string name="nav_home">Home</string>
+    <string name="nav_projects">Projects</string>
+    <string name="nav_discover">Discover</string>
+    <string name="nav_more">More</string>
+
+    <!-- Common actions -->
+    <string name="action_back">Back</string>
+    <string name="action_save">Save</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_close">Close</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_add">Add</string>
+    <string name="action_undo">Undo</string>
+    <string name="action_select">Select</string>
+    <string name="action_done">Done</string>
+
+    <!-- Connectivity -->
+    <string name="banner_offline_mode">Offline — browsing local cache; AI sync resumes when online</string>
+
+    <!-- Memory detail & editing -->
+    <string name="action_edit_memory">Edit memory</string>
+    <string name="title_edit_memory">Edit Memory</string>
+    <string name="label_memory_title">Title</string>
+    <string name="label_memory_whisper">Why Whisper</string>
+    <string name="label_memory_url">Source Link (optional)</string>
+    <string name="label_memory_body">Notes / Archived Text</string>
+    <string name="label_memory_concepts">Concept Tags</string>
+    <string name="hint_add_concept">Add a concept tag…</string>
+    <string name="cd_explore_concept">Search archive for %1$s</string>
+    <string name="cd_remove_concept">Remove concept %1$s</string>
+
+    <!-- Semantic search & Projects -->
+    <string name="label_related_by_meaning">Related by meaning</string>
+    <string name="action_explore_project_chat">Talk to your world about this project</string>
+    <string name="hint_hybrid_pin_picker">Search by meaning, topic, or whisper…</string>
+    <string name="label_hybrid_search_active">Hybrid semantic search active</string>
+
+    <!-- Archive multi-select -->
+    <string name="archive_selected_count">%1$d selected</string>
+    <string name="action_select_all">Select all</string>
+    <string name="action_clear_selection">Clear</string>
+    <string name="action_pin_to_project">Pin</string>
+    <string name="action_bookmark_selected">Bookmark</string>
+
+    <!-- Chat threads & multimodal -->
+    <string name="hint_search_threads">Search conversations…</string>
+    <string name="title_rename_thread">Rename Conversation</string>
+    <string name="label_thread_name">Conversation name</string>
+    <string name="cd_attach_photo">Attach photo to question</string>
+    <string name="cd_remove_attached_photo">Remove attached photo</string>
+    <string name="cd_pin_thread">Pin conversation</string>
+    <string name="cd_unpin_thread">Unpin conversation</string>
+    <string name="cd_rename_thread">Rename conversation</string>
+
+    <!-- Settings: Digest, Export, Account Deletion -->
+    <string name="settings_weekly_digest_title">Weekly Collision Digest</string>
+    <string name="settings_weekly_digest_subtitle">Get a weekly notification when MemoryFlow finds a fresh cross-era spark</string>
+    <string name="settings_export_title">Export Archive</string>
+    <string name="settings_export_subtitle">Save a portable JSON backup or Markdown .zip bundle</string>
+    <string name="settings_export_dialog_title">Choose Export Format</string>
+    <string name="settings_delete_account_title">Delete Account &amp; All Data</string>
+    <string name="settings_delete_account_subtitle">Permanently erase all cloud memories, projects, chats, and local cache</string>
+    <string name="settings_delete_account_dialog_title">Delete account permanently?</string>
+    <string name="settings_delete_account_dialog_body">This permanently removes your MemoryFlow account and erases all saved memories, Project Lenses, collisions, conversations, and local cached files. This cannot be undone.</string>
+    <string name="settings_delete_account_type_hint">Type DELETE to confirm</string>
+    <string name="settings_reauth_title">Confirm Your Identity</string>
+    <string name="settings_reauth_body">All cloud and local MemoryFlow data has been deleted. Sign in with Google once more to finish deleting your authentication record.</string>
+    <string name="action_reauth_and_delete">Sign In &amp; Finish Deletion</string>
+
+    <!-- Two-pane empty states -->
+    <string name="two_pane_select_memory_title">Select a memory</string>
+    <string name="two_pane_select_memory_subtitle">Choose any item on the left to inspect summaries, edit details, or explore bridges.</string>
+    <string name="two_pane_select_project_title">Select a Project Lens</string>
+    <string name="two_pane_select_project_subtitle">Pick a project on the left or create a new one to view live archive bridges.</string>
+
+    <!-- Auto-classification & Smart Clusters -->
+    <string name="action_move_cluster">Cluster</string>
+    <string name="action_review">Review</string>
+    <string name="action_confirm">Confirm</string>
+    <string name="action_adjust">Adjust</string>
+    <string name="action_dismiss">Dismiss</string>
+    <string name="action_accept_all">Accept all</string>
+    <string name="action_new_cluster">New cluster</string>
+    <string name="action_link_project">Link</string>
+    <string name="label_all_clusters">All Themes</string>
+    <string name="label_new_cluster_name">Cluster name</string>
+    <string name="classification_running_label">Organizing your archive into emergent themes…</string>
+    <string name="classification_review_banner">%1$d suggestions ready to review</string>
+    <string name="classification_review_title">Review Suggestions</string>
+    <string name="classification_review_subtitle">Confirm or adjust low-confidence clusters and project links.</string>
+    <string name="classification_review_empty">Everything in your archive is neatly organized.</string>
+    <string name="classification_edit_title">Edit Classification</string>
+    <string name="classification_cluster_label">Smart Cluster</string>
+    <string name="classification_intent_label">Memory Intent</string>
+    <string name="classification_project_label">Link to Project Lens (optional)</string>
+    <string name="settings_auto_classify_title">Auto-Classification</string>
+    <string name="settings_auto_route_projects_title">Auto-route to Projects</string>
+    <string name="settings_auto_route_projects_subtitle">Automatically link high-confidence captures to matching Project Lenses</string>
+    <string name="action_rediscover_clusters">Re-discover Smart Clusters</string>
+    <string name="action_manage_clusters">Manage Clusters</string>
+    <string name="classification_stage_clustering">Discovering emergent themes…</string>
+    <string name="classification_stage_classifying_progress">Classifying %1$d of %2$d memories…</string>
+    <string name="classification_stage_classifying_generic">Classifying your memories…</string>
+
+    <!-- Weekly collision notifications -->
+    <string name="weekly_collision_channel_name">Weekly Collisions</string>
+    <string name="weekly_collision_channel_desc">Weekly cross-era synthesis sparks discovered in your MemoryFlow archive.</string>
+    <string name="weekly_collision_notification_title">Weekly Collision Spark</string>
+
+    <!-- Expanded Share Sheet labels -->
+    <string name="share_pdf_label">Shared PDF</string>
+    <string name="share_doc_label">Shared Document</string>
+    <string name="share_audio_label">Shared Voice / Audio</string>
+    <string name="share_audio_title">Save Shared Audio</string>
+    <string name="share_document_title">Save Shared Document</string>
+    <string name="share_whisper_label">Why did you save this? (optional)</string>
+    <string name="share_whisper_hint">Add context so MemoryFlow bridges it to your archive…</string>
+    <string name="action_save_to_memoryflow">Save to MemoryFlow</string>
+    <string name="share_audio_saved_toast">Audio saved to MemoryFlow</string>
+    <string name="share_document_saved_toast">Document saved to MemoryFlow</string>
+    <string name="share_file_error_toast">Could not read or save that file.</string>
+</resources>
