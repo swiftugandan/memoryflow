@@ -3,6 +3,7 @@ package com.example.data.remote
 import com.example.data.remote.FirestoreSupport.chatCol
 import com.example.data.remote.FirestoreSupport.chatThreadsCol
 import com.example.data.remote.FirestoreSupport.collisionsCol
+import com.example.data.remote.FirestoreSupport.itemMediaCol
 import com.example.data.remote.FirestoreSupport.itemsCol
 import com.example.data.remote.FirestoreSupport.projectsCol
 import com.example.data.remote.FirestoreSupport.requireUid
@@ -38,6 +39,7 @@ class UserAccountRepository(private val db: FirebaseFirestore) {
             require(uid == userId) { "Unauthorized account deletion target" }
             val collections = listOf(
                 itemsCol(db, uid),
+                itemMediaCol(db, uid),
                 projectsCol(db, uid),
                 collisionsCol(db, uid),
                 chatCol(db, uid),

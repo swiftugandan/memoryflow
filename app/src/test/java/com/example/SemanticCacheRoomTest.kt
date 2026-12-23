@@ -6,7 +6,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.CachedMemoryEntity
 import com.example.data.local.FtsQueryBuilder
-import com.example.data.local.MemoryEmbeddingEntity
+import com.example.data.local.MemoryEdgeEntity
 import com.example.data.local.PendingDeleteEntity
 import com.example.data.local.SemanticCacheDatabase
 import com.example.data.local.VectorBlobCodec
@@ -237,9 +237,9 @@ class SemanticCacheRoomTest {
             rawDb.close()
         }
 
-        // Open with Room v3 + MIGRATION_2_3 (NO destructive fallback so Room strictly validates schema!)
+        // Open with Room v4 + MIGRATION_2_3 + MIGRATION_3_4 (NO destructive fallback so Room strictly validates schema!)
         val migratedDb = Room.databaseBuilder(context, SemanticCacheDatabase::class.java, dbName)
-            .addMigrations(SemanticCacheDatabase.MIGRATION_2_3)
+            .addMigrations(SemanticCacheDatabase.MIGRATION_2_3, SemanticCacheDatabase.MIGRATION_3_4)
             .allowMainThreadQueries()
             .build()
         try {
@@ -258,13 +258,135 @@ class SemanticCacheRoomTest {
             val ftsHits = dao.searchCachedMemoryIdsFts("u1", FtsQueryBuilder.buildMatchQuery("bioluminescent okinawa")!!, 10)
             assertEquals(listOf("legacy_item"), ftsHits)
 
-            // pending_deletes table works immediately after migration
+            // pending_deletes and memory_edges tables work immediately after chained migration
             val pending = PendingDeleteEntity.create("u1", PendingDeleteEntity.TYPE_ITEM, "legacy_item")
             dao.upsertPendingDeletes(listOf(pending))
             assertEquals(1, dao.getPendingDeletesForUser("u1").size)
+
+            dao.upsertMemoryEdges(
+                listOf(
+                    MemoryEdgeEntity(
+                        userId = "u1",
+                        sourceId = "legacy_item",
+                        targetId = "item_2",
+                        kind = MemoryEdgeEntity.KIND_EXPLICIT_BRIDGE,
+                        weight = 0.92f,
+                        rationale = "Shared marine biology motif",
+                        updatedAtEpochMs = 6000L
+                    )
+                )
+            )
+            assertEquals(1, dao.getEdgesTouchingItem("u1", "legacy_item").size)
         } finally {
             migratedDb.close()
             context.deleteDatabase(dbName)
         }
+    }
+
+    @Test
+    fun memoryEdges_queriesByItemAndCleansUpOnDelete() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, SemanticCacheDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val dao = db.semanticCacheDao()
+            dao.upsertMemoryEdges(
+                listOf(
+                    MemoryEdgeEntity("user_1", "a", "b", MemoryEdgeEntity.KIND_EXPLICIT_BRIDGE, 1.0f, "Bridge A->B", 100L),
+                    MemoryEdgeEntity("user_1", "c", "a", MemoryEdgeEntity.KIND_SEMANTIC_NEIGHBOR, 0.84f, null, 200L),
+                    MemoryEdgeEntity("user_2", "a", "z", MemoryEdgeEntity.KIND_EXPLICIT_BRIDGE, 1.0f, "Other user", 300L)
+                )
+            )
+
+            val touchingA = dao.getEdgesTouchingItem("user_1", "a")
+            assertEquals(2, touchingA.size)
+            assertEquals("b", touchingA.first().targetId)
+
+            dao.deleteEdgesForItem("user_1", "a")
+            assertTrue(dao.getEdgesTouchingItem("user_1", "a").isEmpty())
+            assertEquals(1, dao.getEdgesForUser("user_2").size)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun memoryEdges_replaceExplicitEdgesAtomicallyPreservesSemanticNeighbors() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, SemanticCacheDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val dao = db.semanticCacheDao()
+            dao.upsertMemoryEdges(
+                listOf(
+                    MemoryEdgeEntity("u1", "a", "old_target", MemoryEdgeEntity.KIND_EXPLICIT_BRIDGE, 1.0f, "Old", 100L),
+                    MemoryEdgeEntity("u1", "a", "sem_target", MemoryEdgeEntity.KIND_SEMANTIC_NEIGHBOR, 0.85f, null, 150L)
+                )
+            )
+            dao.replaceExplicitEdgesForItems(
+                userId = "u1",
+                sourceIds = listOf("a"),
+                edges = listOf(
+                    MemoryEdgeEntity("u1", "a", "new_target", MemoryEdgeEntity.KIND_EXPLICIT_BRIDGE, 1.0f, "New", 200L)
+                )
+            )
+            val edges = dao.getEdgesForSource("u1", "a")
+            assertEquals(setOf("new_target", "sem_target"), edges.map { it.targetId }.toSet())
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun thumbnailDiskCache_cachesNegativeMissesWithoutCachingTransientErrors() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        var nowMs = 10_000L
+        val cache = com.example.data.ThumbnailDiskCache(
+            missTtlMs = 5_000L,
+            clockMs = { nowMs }
+        )
+        var remoteCalls = 0
+
+        // First call returns null -> cached as a negative miss
+        val first = cache.loadThumbnail(context, "u1", "keep_note_1", null) {
+            remoteCalls++
+            null
+        }
+        assertEquals(null, first)
+        assertEquals(1, remoteCalls)
+        assertTrue(cache.isKnownMissing("u1", "keep_note_1"))
+
+        // Second call within TTL skips remote fetch completely
+        val second = cache.loadThumbnail(context, "u1", "keep_note_1", null) {
+            remoteCalls++
+            null
+        }
+        assertEquals(null, second)
+        assertEquals(1, remoteCalls)
+
+        // After TTL expires, remote fetch is allowed again
+        nowMs += 6_000L
+        cache.loadThumbnail(context, "u1", "keep_note_1", null) {
+            remoteCalls++
+            null
+        }
+        assertEquals(2, remoteCalls)
+
+        // Transient exception must NOT be cached as a negative miss
+        var errorCalls = 0
+        cache.loadThumbnail(context, "u1", "flaky_item", null) {
+            errorCalls++
+            throw java.io.IOException("Offline")
+        }
+        assertEquals(1, errorCalls)
+        assertTrue(!cache.isKnownMissing("u1", "flaky_item"))
+        cache.loadThumbnail(context, "u1", "flaky_item", null) {
+            errorCalls++
+            null
+        }
+        assertEquals(2, errorCalls)
+        assertTrue(cache.isKnownMissing("u1", "flaky_item"))
     }
 }

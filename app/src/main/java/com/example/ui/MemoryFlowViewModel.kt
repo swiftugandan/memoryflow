@@ -35,12 +35,15 @@ import com.example.data.MemoryRepository
 import com.example.data.ProjectLens
 import com.example.data.ProjectStatus
 import com.example.data.SmartCategory
+import com.example.data.ThumbnailDiskCache
 import com.example.data.UiState
 import com.example.data.UrlMetadataExtractor
 import com.example.data.VoiceMemoRecorder
 import com.example.data.WorldChatMessage
 import com.example.data.local.SemanticCacheDao
+import com.example.domain.CrossClusterBridgeInsight
 import com.example.domain.DailyDotCardModel
+import com.example.domain.RecurringThemeInsight
 import com.example.domain.SingleItemEnrichmentOrchestrator
 import com.example.ui.coordinators.AccountDataCoordinator
 import com.example.ui.coordinators.AutoClassificationCoordinator
@@ -101,6 +104,7 @@ class MemoryFlowViewModel(
     private val semanticCacheDao: SemanticCacheDao,
     embedder: OnDeviceTextEmbedder,
     private val enrichmentOrchestrator: SingleItemEnrichmentOrchestrator,
+    private val thumbnailDiskCache: ThumbnailDiskCache = ThumbnailDiskCache(),
     semanticIndexManagerOverride: SemanticIndexManager? = null
 ) : ViewModel() {
 
@@ -123,7 +127,8 @@ class MemoryFlowViewModel(
         semanticCacheDao = semanticCacheDao,
         semanticIndexManager = semanticIndexManager,
         scope = viewModelScope,
-        postFeedback = ::postFeedback
+        postFeedback = ::postFeedback,
+        thumbnailDiskCache = thumbnailDiskCache
     )
 
     val semanticIndexStatus: StateFlow<SemanticIndexStatus> = semanticIndexManager.status
@@ -251,10 +256,6 @@ class MemoryFlowViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val chatState: StateFlow<UiState<List<WorldChatMessage>>> = repository
-        .observeChatMessages(currentUserId)
-        .safeUiState("chat_messages")
-
     private val chatThreadMetasState: StateFlow<UiState<List<ChatThreadMeta>>> = repository
         .observeChatThreadMetas(currentUserId)
         .safeUiState("chat_threads")
@@ -262,7 +263,6 @@ class MemoryFlowViewModel(
     private fun currentItems(): List<MemoryItem> = (itemsState.value as? UiState.Success)?.data.orEmpty()
     private fun currentProjects(): List<ProjectLens> = (projectsState.value as? UiState.Success)?.data.orEmpty()
     private fun currentCollisions(): List<MemoryCollision> = (collisionsState.value as? UiState.Success)?.data.orEmpty()
-    private fun currentChat(): List<WorldChatMessage> = (chatState.value as? UiState.Success)?.data.orEmpty()
     private fun currentSmartCategories(): List<SmartCategory> =
         (smartCategoriesState.value as? UiState.Success)?.data.orEmpty()
 
@@ -282,15 +282,14 @@ class MemoryFlowViewModel(
         currentUserId = currentUserId,
         repository = repository,
         chatAgent = chatAgent,
+        themePreferences = themePreferences,
         scope = viewModelScope,
         itemsState = itemsState,
         projectsState = projectsState,
-        chatState = chatState,
         chatThreadMetasState = chatThreadMetasState,
         currentItems = ::currentItems,
         currentProjects = ::currentProjects,
         currentSmartCategories = ::currentSmartCategories,
-        currentChat = ::currentChat,
         vectorsSnapshot = { semanticIndexManager.currentVectorsSnapshot() },
         embedQuery = { q -> semanticIndexManager.embedQuery(q) },
         postFeedback = { msg, err -> postFeedback(msg, isError = err) }
@@ -308,7 +307,8 @@ class MemoryFlowViewModel(
         autoRouteProjectsEnabled = { autoRouteProjectsEnabled.value },
         vectorsSnapshot = { semanticIndexManager.currentVectorsSnapshot() },
         embedQuery = { q -> semanticIndexManager.embedQuery(q) },
-        postFeedback = { msg, err -> postFeedback(msg, isError = err) }
+        postFeedback = { msg, err -> postFeedback(msg, isError = err) },
+        thumbnailDiskCache = thumbnailDiskCache
     )
 
     private val insightsCoordinator = InsightsCoordinator(
@@ -348,7 +348,8 @@ class MemoryFlowViewModel(
         stopActiveChat = { chatCoordinator.stopChatGeneration(savePartial = false) },
         commitPendingDeletes = { pendingDeleteCoordinator.commitPendingDeletesImmediately() },
         clearPendingDeleteState = { pendingDeleteCoordinator.clearAllInMemoryState() },
-        postFeedback = { msg, err -> postFeedback(msg, isError = err) }
+        postFeedback = { msg, err -> postFeedback(msg, isError = err) },
+        thumbnailDiskCache = thumbnailDiskCache
     )
 
     val autoClassificationStatus: StateFlow<AutoClassificationStatus> = combine(
@@ -361,6 +362,8 @@ class MemoryFlowViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AutoClassificationStatus())
 
     val entityCatalog: StateFlow<List<EntitySummary>> = insightsCoordinator.entityCatalog
+    val recurringThemes: StateFlow<List<RecurringThemeInsight>> = insightsCoordinator.recurringThemes
+    val crossClusterBridges: StateFlow<List<CrossClusterBridgeInsight>> = insightsCoordinator.crossClusterBridges
     val activeDailyDot: StateFlow<DailyDotCardModel?> = insightsCoordinator.activeDailyDot
     val hasMoreDailyDots: StateFlow<Boolean> = insightsCoordinator.hasMoreDailyDots
     val isCapturing: StateFlow<Boolean> = captureCoordinator.isCapturing
@@ -429,6 +432,7 @@ class MemoryFlowViewModel(
     override fun onCleared() {
         super.onCleared()
         pendingDeleteCoordinator.cancelForegroundTimer()
+        insightsCoordinator.clearCaches()
         semanticIndexManager.close()
     }
 

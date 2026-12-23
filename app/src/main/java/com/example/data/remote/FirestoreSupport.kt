@@ -22,6 +22,9 @@ internal object FirestoreSupport {
     fun itemsCol(db: FirebaseFirestore, uid: String): CollectionReference =
         userDoc(db, uid).collection("items")
 
+    fun itemMediaCol(db: FirebaseFirestore, uid: String): CollectionReference =
+        userDoc(db, uid).collection("item_media")
+
     fun projectsCol(db: FirebaseFirestore, uid: String): CollectionReference =
         userDoc(db, uid).collection("projects")
 

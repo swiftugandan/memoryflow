@@ -12,9 +12,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CachedMemoryEntity::class,
         CachedMemoryFtsEntity::class,
         MemoryEmbeddingEntity::class,
-        PendingDeleteEntity::class
+        PendingDeleteEntity::class,
+        MemoryEdgeEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class SemanticCacheDatabase : RoomDatabase() {
@@ -100,6 +101,35 @@ abstract class SemanticCacheDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Targeted migration from v3 -> v4 that preserves all cached memories, FTS4 index,
+         * embeddings, and pending deletes while creating the local `memory_edges` graph table.
+         */
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `memory_edges` (
+                        `userId` TEXT NOT NULL,
+                        `sourceId` TEXT NOT NULL,
+                        `targetId` TEXT NOT NULL,
+                        `kind` TEXT NOT NULL,
+                        `weight` REAL NOT NULL,
+                        `rationale` TEXT,
+                        `updatedAtEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`userId`, `sourceId`, `targetId`, `kind`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_memory_edges_userId_sourceId` ON `memory_edges` (`userId`, `sourceId`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_memory_edges_userId_targetId` ON `memory_edges` (`userId`, `targetId`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): SemanticCacheDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -107,7 +137,7 @@ abstract class SemanticCacheDatabase : RoomDatabase() {
                     SemanticCacheDatabase::class.java,
                     "memoryflow_semantic_cache.db"
                 )
-                    .addMigrations(MIGRATION_2_3)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { instance = it }

@@ -87,6 +87,9 @@ class MemoryRepository(
         thumbnailsByNoteId: Map<String, String> = emptyMap()
     ): Result<Int> = items.batchImportKeepNotes(notes, pendingIds, thumbnailsByNoteId)
 
+    suspend fun fetchItemMediaThumbnail(itemId: String): String? =
+        items.fetchItemMediaThumbnail(itemId)
+
     suspend fun updateItemEnrichment(
         itemId: String,
         title: String,
@@ -272,13 +275,13 @@ class MemoryRepository(
 
     // --- World Chat & Threads ---
 
-    fun observeChatMessages(userId: String): Flow<UiState<List<WorldChatMessage>>> =
-        chat.observeChatMessages(userId)
-
     fun observeChatMessagesForThread(
         userId: String,
         threadId: String
     ): Flow<UiState<List<WorldChatMessage>>> = chat.observeChatMessagesForThread(userId, threadId)
+
+    suspend fun backfillChatThreadSummaries(userId: String): Result<Int> =
+        chat.backfillChatThreadSummaries(userId)
 
     suspend fun addChatMessage(
         role: String,
@@ -287,7 +290,8 @@ class MemoryRepository(
         citedItemIds: List<String> = emptyList(),
         ideaTitle: String? = null,
         ideaBody: String? = null,
-        ideaTags: List<String> = emptyList()
+        ideaTags: List<String> = emptyList(),
+        initialCustomTitle: String? = null
     ): Result<String> = chat.addChatMessage(
         role = role,
         text = text,
@@ -295,17 +299,23 @@ class MemoryRepository(
         citedItemIds = citedItemIds,
         ideaTitle = ideaTitle,
         ideaBody = ideaBody,
-        ideaTags = ideaTags
+        ideaTags = ideaTags,
+        initialCustomTitle = initialCustomTitle
     )
 
-    suspend fun deleteChatMessage(messageId: String): Result<Unit> =
-        chat.deleteChatMessage(messageId)
+    suspend fun deleteChatMessage(
+        messageId: String,
+        threadId: String? = null,
+        updatedLastPreview: String? = null
+    ): Result<Unit> =
+        chat.deleteChatMessage(
+            messageId = messageId,
+            threadId = threadId,
+            updatedLastPreview = updatedLastPreview
+        )
 
     suspend fun clearChatThread(threadId: String): Result<Unit> =
         chat.clearChatThread(threadId)
-
-    suspend fun clearChatMessages(): Result<Unit> =
-        chat.clearChatMessages()
 
     fun observeChatThreadMetas(userId: String): Flow<UiState<List<ChatThreadMeta>>> =
         chat.observeChatThreadMetas(userId)

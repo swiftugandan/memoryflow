@@ -248,7 +248,11 @@ data class ChatThreadMeta(
     val userId: String = "",
     val threadId: String = "",
     val customTitle: String? = null,
+    val autoTitle: String? = null,
     val pinned: Boolean = false,
+    val lastMessagePreview: String? = null,
+    val messageCount: Int? = null,
+    val lastMessageAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 

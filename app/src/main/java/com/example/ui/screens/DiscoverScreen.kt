@@ -58,8 +58,12 @@ import com.example.R
 import com.example.data.MemoryCollision
 import com.example.data.MemoryItem
 import com.example.data.UiState
+import com.example.domain.CrossClusterBridgeInsight
+import com.example.domain.RecurringThemeInsight
 import com.example.ui.components.MemoryItemThumb
 import com.example.ui.components.formatRelativeEra
+import com.example.ui.screens.discover.DiscoverCrossClusterBridgesCard
+import com.example.ui.screens.discover.DiscoverRecurringThemesCard
 import com.example.ui.theme.LocalMemoryFlowColors
 
 @Composable
@@ -72,7 +76,10 @@ fun DiscoverScreen(
     onExploreInChat: (MemoryCollision) -> Unit,
     onCreateProjectFromCollision: (MemoryCollision) -> Unit,
     onOpenItem: (String) -> Unit,
-    onConceptClick: (String) -> Unit = {}
+    onConceptClick: (String) -> Unit = {},
+    recurringThemes: List<RecurringThemeInsight> = emptyList(),
+    crossClusterBridges: List<CrossClusterBridgeInsight> = emptyList(),
+    onExploreBridge: (CrossClusterBridgeInsight) -> Unit = {}
 ) {
     val activeCollisions = remember(collisionsState) {
         ((collisionsState as? UiState.Success)?.data.orEmpty()).filter { !it.dismissed }
@@ -221,6 +228,24 @@ fun DiscoverScreen(
                         onDismiss = { onDismissCollision(collision.id) },
                         onExplore = { onExploreInChat(collision) },
                         onTurnIntoProject = { onCreateProjectFromCollision(collision) },
+                        onConceptClick = onConceptClick
+                    )
+                }
+            }
+
+            if (crossClusterBridges.isNotEmpty()) {
+                item(key = "discover_cross_bridges") {
+                    DiscoverCrossClusterBridgesCard(
+                        bridges = crossClusterBridges,
+                        onExploreBridge = onExploreBridge
+                    )
+                }
+            }
+
+            if (recurringThemes.isNotEmpty()) {
+                item(key = "discover_recurring_themes") {
+                    DiscoverRecurringThemesCard(
+                        themes = recurringThemes,
                         onConceptClick = onConceptClick
                     )
                 }

@@ -2,6 +2,7 @@ package com.example.data.local
 
 import androidx.room.Entity
 import androidx.room.Fts4
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.example.data.MemoryItem
 import com.google.firebase.Timestamp
@@ -192,6 +193,34 @@ data class MemoryEmbeddingEntity(
         result = 31 * result + vectorBlob.contentHashCode()
         result = 31 * result + indexedAtEpochMs.hashCode()
         return result
+    }
+}
+
+/**
+ * Local knowledge-graph edge table persisting explicit AI bridges, semantic neighbor links,
+ * and shared-entity relationships for fast multi-hop retrieval and insight queries.
+ */
+@Entity(
+    tableName = "memory_edges",
+    primaryKeys = ["userId", "sourceId", "targetId", "kind"],
+    indices = [
+        Index(value = ["userId", "sourceId"]),
+        Index(value = ["userId", "targetId"])
+    ]
+)
+data class MemoryEdgeEntity(
+    val userId: String,
+    val sourceId: String,
+    val targetId: String,
+    val kind: String,
+    val weight: Float,
+    val rationale: String? = null,
+    val updatedAtEpochMs: Long
+) {
+    companion object {
+        const val KIND_EXPLICIT_BRIDGE = "explicit_bridge"
+        const val KIND_SEMANTIC_NEIGHBOR = "semantic_neighbor"
+        const val KIND_SHARED_ENTITY = "shared_entity"
     }
 }
 

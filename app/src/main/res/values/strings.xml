@@ -13,11 +13,8 @@
     <string name="action_cancel">Cancel</string>
     <string name="action_close">Close</string>
     <string name="action_delete">Delete</string>
-    <string name="action_retry">Retry</string>
     <string name="action_add">Add</string>
-    <string name="action_undo">Undo</string>
     <string name="action_select">Select</string>
-    <string name="action_done">Done</string>
 
     <!-- Connectivity -->
     <string name="banner_offline_mode">Offline — browsing local cache; AI sync resumes when online</string>
@@ -113,9 +110,6 @@
     <string name="weekly_collision_notification_title">Weekly Collision Spark</string>
 
     <!-- Expanded Share Sheet labels -->
-    <string name="share_pdf_label">Shared PDF</string>
-    <string name="share_doc_label">Shared Document</string>
-    <string name="share_audio_label">Shared Voice / Audio</string>
     <string name="share_audio_title">Save Shared Audio</string>
     <string name="share_document_title">Save Shared Document</string>
     <string name="share_whisper_label">Why did you save this? (optional)</string>
@@ -140,7 +134,6 @@
     <string name="item_neighborhood_tier_duplicate">Possible duplicate</string>
     <string name="item_neighborhood_tier_related">Closely related</string>
     <string name="item_neighborhood_tier_echo">Cross-domain echo</string>
-    <string name="item_neighborhood_compare_chat">Compare in Chat</string>
     <string name="cd_compare_echo_in_chat">Compare this echo with current memory in World Chat</string>
 
     <!-- Track 1: Archive Entity Hub -->
@@ -160,4 +153,14 @@
     <string name="archive_entity_banner_subtitle_single">%1$d memories</string>
     <string name="archive_entity_banner_ask_world">Ask World</string>
     <string name="cd_clear_entity_filter">Clear entity filter</string>
+
+    <!-- Track 2/3: Discover Patterns & Cross-Cluster Bridges -->
+    <string name="discover_recurring_themes_title">Recurring Threads</string>
+    <string name="discover_recurring_themes_subtitle">Concepts resurfacing across your archive</string>
+    <string name="discover_theme_chip_label">%1$s · %2$d</string>
+    <string name="discover_cross_bridges_title">Cross-Cluster Bridges</string>
+    <string name="discover_cross_bridges_subtitle">Themes quietly linking through shared concepts and entities</string>
+    <string name="discover_bridge_shared_via">Via %1$s</string>
+    <string name="discover_bridge_vector_match">Semantic vector bridge</string>
+    <string name="cd_explore_bridge_in_chat">Explore this bridge between %1$s and %2$s in World Chat</string>
 </resources>

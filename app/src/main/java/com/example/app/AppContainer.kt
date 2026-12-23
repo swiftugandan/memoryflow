@@ -8,6 +8,7 @@ import com.example.ai.OnDeviceTextEmbedder
 import com.example.ai.WorldChatAgent
 import com.example.core.ThemePreferences
 import com.example.data.MemoryRepository
+import com.example.data.ThumbnailDiskCache
 import com.example.data.UrlMetadataExtractor
 import com.example.data.local.SemanticCacheDao
 import com.example.data.local.SemanticCacheDatabase
@@ -53,6 +54,10 @@ class AppContainer(context: Context) {
 
     val urlMetadataExtractor: UrlMetadataExtractor by lazy {
         UrlMetadataExtractor(client = safeHttpClient)
+    }
+
+    val thumbnailDiskCache: ThumbnailDiskCache by lazy {
+        ThumbnailDiskCache()
     }
 
     val textEmbedder: OnDeviceTextEmbedder by lazy {

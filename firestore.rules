@@ -30,6 +30,14 @@ service cloud.firestore {
       return !(field in data) || ((data[field] is float || data[field] is int) && data[field] >= 0.0 && data[field] <= 1.0);
     }
 
+    function isOptionalInt(data, field, minVal, maxVal) {
+      return !(field in data) || (data[field] is int && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isOptionalTimestamp(data, field) {
+      return !(field in data) || isValidTimestamp(data[field]);
+    }
+
     function isValidUserProfile(data) {
       return data.keys().hasOnly(['displayName', 'email', 'photoUrl', 'updatedAt'])
         && data.displayName is string && data.displayName.size() > 0 && data.displayName.size() <= 160
@@ -134,12 +142,29 @@ service cloud.firestore {
 
     function isValidChatThreadMeta(data, userId) {
       return data.keys().hasOnly([
-          'userId', 'threadId', 'customTitle', 'pinned', 'updatedAt'
+          'userId', 'threadId', 'customTitle', 'autoTitle', 'pinned',
+          'lastMessagePreview', 'messageCount', 'lastMessageAt', 'updatedAt'
         ])
         && data.userId == userId
         && data.threadId is string && data.threadId.size() > 0 && data.threadId.size() <= 64
         && isOptionalString(data, 'customTitle', 120)
+        && isOptionalString(data, 'autoTitle', 120)
+        && isOptionalString(data, 'lastMessagePreview', 240)
+        && isOptionalInt(data, 'messageCount', 0, 100000)
+        && isOptionalTimestamp(data, 'lastMessageAt')
         && data.pinned is bool
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidItemMedia(data, userId, itemId) {
+      return data.keys().hasOnly([
+          'userId', 'itemId', 'thumbnailBase64', 'updatedAt'
+        ])
+        && data.userId == userId
+        && data.itemId == itemId
+        && data.thumbnailBase64 is string
+        && data.thumbnailBase64.size() > 0
+        && data.thumbnailBase64.size() <= 300000
         && isValidTimestamp(data.updatedAt);
     }
 
@@ -171,6 +196,16 @@ service cloud.firestore {
           && isValidMemoryItem(request.resource.data, userId)
           && request.resource.data.userId == resource.data.userId
           && request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(userId);
+      }
+
+      match /item_media/{itemId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidItemMedia(request.resource.data, userId, itemId);
+        allow update: if isOwner(userId)
+          && isValidItemMedia(request.resource.data, userId, itemId)
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.itemId == resource.data.itemId;
         allow delete: if isOwner(userId);
       }
 

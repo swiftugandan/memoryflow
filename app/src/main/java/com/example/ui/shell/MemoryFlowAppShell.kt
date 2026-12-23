@@ -1,55 +1,20 @@
 package com.example.ui.shell
 
-import androidx.annotation.StringRes
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.MoreHoriz
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.CloudOff
-import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.MoreHoriz
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
-import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,20 +23,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
-import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
@@ -79,20 +36,12 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
-import com.example.R
-import com.example.ai.ItemDetailInsightsUiState
-import com.example.app.appContainer
 import com.example.auth.onGoogleSignInClicked
 import com.example.auth.signOut
-import com.example.data.CaptureType
-import com.example.data.CoverStyle
 import com.example.data.EnrichmentStatus
 import com.example.data.MemoryItem
 import com.example.data.ProjectLens
-import com.example.data.ProjectStatus
 import com.example.data.UiState
-import com.example.ui.MemoryFlowViewModel
-import com.example.ui.components.CaptureSheetContent
 import com.example.ui.navigation.ArchiveRoute
 import com.example.ui.navigation.ChatRoute
 import com.example.ui.navigation.DiscoverRoute
@@ -101,38 +50,12 @@ import com.example.ui.navigation.ItemDetailRoute
 import com.example.ui.navigation.MoreRoute
 import com.example.ui.navigation.ProjectDetailRoute
 import com.example.ui.navigation.ProjectsRoute
-import com.example.ui.screens.ChatWorldScreen
-import com.example.ui.screens.DiscoverScreen
-import com.example.ui.screens.HomeScreen
-import com.example.ui.screens.ItemDetailScreen
-import com.example.ui.screens.ProjectDetailScreen
-import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.ThemeMode
 import com.example.work.WeeklyCollisionWorker
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlin.reflect.KClass
 
-private data class TopLevelTab(
-    val route: Any,
-    val routeClass: KClass<*>,
-    @StringRes val labelRes: Int,
-    val selectedIcon: ImageVector,
-    val unselectedIcon: ImageVector,
-    val testTag: String
-)
-
-private val TOP_LEVEL_TABS = listOf(
-    TopLevelTab(HomeRoute, HomeRoute::class, R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home, "nav_tab_home"),
-    TopLevelTab(ProjectsRoute, ProjectsRoute::class, R.string.nav_projects, Icons.Filled.Folder, Icons.Outlined.Folder, "nav_tab_projects"),
-    TopLevelTab(DiscoverRoute, DiscoverRoute::class, R.string.nav_discover, Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_tab_discover"),
-    TopLevelTab(MoreRoute, MoreRoute::class, R.string.nav_more, Icons.Filled.MoreHoriz, Icons.Outlined.MoreHoriz, "nav_tab_more")
-)
-
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MemoryFlowAuthenticatedShell(
     user: FirebaseUser,
@@ -145,27 +68,7 @@ fun MemoryFlowAuthenticatedShell(
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
-    val viewModel: MemoryFlowViewModel = viewModel(
-        key = user.uid,
-        factory = viewModelFactory {
-            initializer {
-                val app = checkNotNull(this[APPLICATION_KEY])
-                val container = app.appContainer
-                MemoryFlowViewModel(
-                    appContext = container.appContext,
-                    repository = container.memoryRepository,
-                    aiService = container.memoryAiService,
-                    urlExtractor = container.urlMetadataExtractor,
-                    currentUserId = user.uid,
-                    chatAgent = container.worldChatAgent,
-                    themePreferences = container.themePreferences,
-                    semanticCacheDao = container.semanticCacheDao,
-                    embedder = container.textEmbedder,
-                    enrichmentOrchestrator = container.singleItemEnrichmentOrchestrator
-                )
-            }
-        }
-    )
+    val viewModel = rememberMemoryFlowViewModel(user)
 
     LaunchedEffect(user.uid) { viewModel.syncProfile(user) }
 
@@ -201,30 +104,7 @@ fun MemoryFlowAuthenticatedShell(
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
-    LaunchedEffect(viewModel) {
-        viewModel.feedbackEvents.collect { current ->
-            if (current.isUndoDelete) {
-                snackbarHostState.currentSnackbarData?.dismiss()
-            }
-            val autoDismissJob = if (current.isUndoDelete) {
-                launch {
-                    delay(5_400L)
-                    snackbarHostState.currentSnackbarData?.dismiss()
-                }
-            } else {
-                null
-            }
-            val result = snackbarHostState.showSnackbar(
-                message = current.message,
-                actionLabel = current.actionLabel,
-                duration = if (current.isUndoDelete) SnackbarDuration.Indefinite else SnackbarDuration.Short
-            )
-            autoDismissJob?.cancel()
-            if (result == SnackbarResult.ActionPerformed && current.isUndoDelete) {
-                viewModel.undoPendingDelete()
-            }
-        }
-    }
+    MemoryFlowFeedbackSnackbarEffect(viewModel = viewModel, snackbarHostState = snackbarHostState)
 
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
@@ -314,27 +194,10 @@ fun MemoryFlowAuthenticatedShell(
 
         Row(modifier = Modifier.fillMaxSize()) {
             if (useNavRail && showTopLevelNav) {
-                NavigationRail(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.fillMaxHeight()
-                ) {
-                    TOP_LEVEL_TABS.forEach { tab ->
-                        val selected = currentDestination?.hasRoute(tab.routeClass) == true
-                        val tabLabel = stringResource(tab.labelRes)
-                        NavigationRailItem(
-                            selected = selected,
-                            onClick = { navigateTopLevel(tab.route) },
-                            icon = {
-                                Icon(
-                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                    contentDescription = tabLabel
-                                )
-                            },
-                            label = { Text(tabLabel) },
-                            modifier = Modifier.testTag(tab.testTag)
-                        )
-                    }
-                }
+                MemoryFlowNavigationRail(
+                    currentDestination = currentDestination,
+                    onSelectRoute = ::navigateTopLevel
+                )
             }
 
             Scaffold(
@@ -347,27 +210,10 @@ fun MemoryFlowAuthenticatedShell(
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 bottomBar = {
                     if (!useNavRail && showTopLevelNav) {
-                        NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            tonalElevation = 2.dp
-                        ) {
-                            TOP_LEVEL_TABS.forEach { tab ->
-                                val selected = currentDestination?.hasRoute(tab.routeClass) == true
-                                val tabLabel = stringResource(tab.labelRes)
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = { navigateTopLevel(tab.route) },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                            contentDescription = tabLabel
-                                        )
-                                    },
-                                    label = { Text(tabLabel) },
-                                    modifier = Modifier.testTag(tab.testTag)
-                                )
-                            }
-                        }
+                        MemoryFlowNavigationBar(
+                            currentDestination = currentDestination,
+                            onSelectRoute = ::navigateTopLevel
+                        )
                     }
                 }
             ) { innerPadding ->
@@ -386,53 +232,36 @@ fun MemoryFlowAuthenticatedShell(
                             startDestination = HomeRoute
                         ) {
                             composable<HomeRoute> {
-                                HomeScreen(
-                                    userDisplayName = user.displayName ?: "MemoryFlow User",
-                                    userPhotoUrl = user.photoUrl?.toString(),
+                                HomeDestinationHost(
+                                    user = user,
+                                    useNavRail = useNavRail,
                                     itemsState = itemsState,
                                     projectsState = projectsState,
                                     activeCollisionsCount = activeCollisionsCount,
-                                    enrichingItemIds = enrichingIds,
-                                    smartCategories = allSmartCategories,
+                                    enrichingIds = enrichingIds,
+                                    allSmartCategories = allSmartCategories,
                                     reviewQueueCount = reviewQueueItems.size,
-                                    dailyDot = activeDailyDot,
+                                    activeDailyDot = activeDailyDot,
                                     hasMoreDailyDots = hasMoreDailyDots,
-                                    onDailyDotPrimaryAction = { dot ->
-                                        DailyDotActionRouter.handlePrimary(
-                                            dot = dot,
-                                            useNavRail = useNavRail,
-                                            viewModel = viewModel,
-                                            onNavigateDiscover = { navigateTopLevel(DiscoverRoute) },
-                                            onOpenProject = ::openProjectForFormFactor,
-                                            onOpenSeededChat = ::openSeededChat,
-                                            onOpenArchiveForEntity = ::openArchiveForEntity
-                                        )
-                                    },
-                                    onDailyDotSecondaryAction = { dot ->
-                                        DailyDotActionRouter.handleSecondary(
-                                            dot = dot,
-                                            onOpenSeededChat = ::openSeededChat,
-                                            onOpenArchiveForConcept = ::openArchiveForConcept,
-                                            onOpenItemDetail = { id -> navController.navigate(ItemDetailRoute(id)) },
-                                            onOpenEntityInChat = ::openEntityInChat
-                                        )
-                                    },
-                                    onDismissDailyDot = { dot -> viewModel.dismissDailyDot(dot) },
-                                    onOpenProjects = { navigateTopLevel(ProjectsRoute) },
-                                    onOpenDiscover = { navigateTopLevel(DiscoverRoute) },
+                                    viewModel = viewModel,
+                                    onNavigateProjects = { navigateTopLevel(ProjectsRoute) },
+                                    onNavigateDiscover = { navigateTopLevel(DiscoverRoute) },
+                                    onNavigateSettings = { navigateTopLevel(MoreRoute) },
                                     onOpenChat = { prompt ->
                                         val cleanPrompt = prompt?.trim()
-                                        if (!cleanPrompt.isNullOrEmpty()) {
-                                            viewModel.askWorld(cleanPrompt)
-                                        }
+                                        if (!cleanPrompt.isNullOrEmpty()) viewModel.askWorld(cleanPrompt)
                                         navController.navigate(ChatRoute) { launchSingleTop = true }
                                     },
                                     onOpenCapture = { showCaptureSheet = true },
                                     onOpenArchive = { navigateToArchive() },
-                                    onOpenArchiveCategory = ::openArchiveForCategory,
-                                    onOpenArchiveReview = ::openArchiveForReview,
+                                    onOpenArchiveForConcept = ::openArchiveForConcept,
+                                    onOpenArchiveForCategory = ::openArchiveForCategory,
+                                    onOpenArchiveForEntity = ::openArchiveForEntity,
+                                    onOpenArchiveForReview = ::openArchiveForReview,
                                     onOpenItem = { itemId -> navController.navigate(ItemDetailRoute(itemId)) },
-                                    onOpenSettings = { navigateTopLevel(MoreRoute) }
+                                    onOpenProject = ::openProjectForFormFactor,
+                                    onOpenSeededChat = ::openSeededChat,
+                                    onOpenEntityInChat = ::openEntityInChat
                                 )
                             }
 
@@ -454,44 +283,30 @@ fun MemoryFlowAuthenticatedShell(
                             }
 
                             composable<DiscoverRoute> {
-                                DiscoverScreen(
+                                DiscoverDestinationHost(
+                                    useNavRail = useNavRail,
                                     collisionsState = collisionsState,
                                     allItems = allItems,
-                                    isGenerating = isGeneratingCollision,
-                                    onSparkCollision = { viewModel.generateNewCollision() },
-                                    onDismissCollision = { id -> viewModel.dismissCollision(id) },
-                                    onExploreInChat = { collision ->
-                                        openSeededChat(
-                                            prompt = "Let's explore this collision between \"${collision.itemATitle}\" and \"${collision.itemBTitle}\": ${collision.headline}. ${collision.synthesis} How can I turn this into something tangible?",
-                                            seedItemIds = listOf(collision.itemAId, collision.itemBId),
-                                            threadTitle = collision.headline.take(36)
-                                        )
-                                    },
-                                    onCreateProjectFromCollision = { collision ->
-                                        viewModel.createProject(
-                                            title = collision.headline.removeSuffix("?"),
-                                            subtitle = "Collision: ${collision.itemATitle} + ${collision.itemBTitle}",
-                                            brainDump = collision.synthesis,
-                                            status = ProjectStatus.IDEA,
-                                            coverStyle = CoverStyle.FOREST,
-                                            onCreated = { id -> openProjectForFormFactor(id, useNavRail) }
-                                        )
-                                    },
+                                    isGeneratingCollision = isGeneratingCollision,
+                                    viewModel = viewModel,
+                                    onOpenSeededChat = ::openSeededChat,
+                                    onOpenProject = ::openProjectForFormFactor,
                                     onOpenItem = { itemId -> navController.navigate(ItemDetailRoute(itemId)) },
-                                    onConceptClick = ::openArchiveForConcept
+                                    onOpenArchiveForConcept = ::openArchiveForConcept
                                 )
                             }
 
                             composable<MoreRoute> {
-                                SettingsScreen(
-                                    displayName = user.displayName ?: "MemoryFlow User",
-                                    email = user.email ?: "Signed in with Google",
-                                    photoUrl = user.photoUrl?.toString(),
+                                SettingsDestinationHost(
+                                    context = context,
+                                    scope = scope,
+                                    credentialManager = credentialManager,
+                                    user = user,
                                     savedItemsCount = allItems.size,
                                     pendingItemsCount = pendingItemsCount,
                                     projectsCount = allProjects.size,
                                     semanticIndexStatus = semanticIndexStatus,
-                                    smartCategories = allSmartCategories,
+                                    allSmartCategories = allSmartCategories,
                                     autoClassificationStatus = autoClassificationStatus,
                                     autoRouteProjectsEnabled = autoRouteProjectsEnabled,
                                     themeMode = themeMode,
@@ -500,28 +315,9 @@ fun MemoryFlowAuthenticatedShell(
                                     isExporting = isExporting,
                                     isDeletingAccount = isDeletingAccount,
                                     keepWorkProgress = keepWorkProgress,
+                                    viewModel = viewModel,
                                     onSelectThemeMode = onSelectThemeMode,
-                                    onToggleWeeklyDigest = { enabled -> viewModel.setWeeklyDigestEnabled(enabled) },
-                                    onToggleAutoRouteProjects = { enabled -> viewModel.setAutoRouteProjectsEnabled(enabled) },
-                                    onRediscoverSmartClusters = { viewModel.triggerRediscoverSmartClusters() },
-                                    onRenameSmartCategory = { cid, name -> viewModel.renameSmartCategory(cid, name) },
-                                    onDeleteSmartCategory = { cid -> viewModel.deleteSmartCategory(cid) },
-                                    onEnrichPendingItems = { viewModel.enrichPendingOrFailedItems() },
-                                    onReindexSemantic = { viewModel.reindexSemanticArchive() },
-                                    onImportGoogleKeepUri = { uri -> viewModel.importGoogleKeep(context, uri) },
-                                    onExportArchive = { uri, format -> viewModel.exportArchive(context, uri, format) },
-                                    onDeleteAccount = {
-                                        viewModel.deleteAccountAndAllData(
-                                            user = user,
-                                            onDeleted = { signOut(credentialManager = credentialManager, scope = scope) },
-                                            onRequiresRecentLogin = { showReauthDeleteDialog = true }
-                                        )
-                                    },
-                                    onSignOut = {
-                                        viewModel.prepareForSignOut {
-                                            signOut(credentialManager = credentialManager, scope = scope)
-                                        }
-                                    }
+                                    onRequireReauthDelete = { showReauthDeleteDialog = true }
                                 )
                             }
 
@@ -568,135 +364,52 @@ fun MemoryFlowAuthenticatedShell(
                             }
 
                             composable<ChatRoute> {
-                                ChatWorldScreen(
-                                    chatState = activeChatState,
-                                    threads = chatThreads,
+                                ChatDestinationHost(
+                                    useNavRail = useNavRail,
+                                    activeChatState = activeChatState,
+                                    chatThreads = chatThreads,
                                     activeThreadId = activeThreadId,
                                     allItems = allItems,
-                                    streamingState = chatStreamingState,
+                                    chatStreamingState = chatStreamingState,
                                     semanticIndexStatus = semanticIndexStatus,
+                                    isOnline = isOnline,
+                                    viewModel = viewModel,
                                     onBack = { navController.popBackStack() },
-                                    onSendPrompt = { q, bmp -> viewModel.askWorld(q, attachedBitmap = bmp) },
-                                    onStopGenerating = { viewModel.stopChatGeneration() },
-                                    onRegenerateLast = { viewModel.regenerateLastReply() },
-                                    onRetryLastPrompt = { viewModel.retryLastChatPrompt() },
-                                    onDismissChatError = { viewModel.dismissChatError() },
-                                    onNewThread = { viewModel.startNewChatThread() },
-                                    onSelectThread = { tid -> viewModel.selectChatThread(tid) },
-                                    onUpdateThreadMeta = { tid, title, pinned ->
-                                        viewModel.updateChatThreadMeta(tid, title, pinned)
-                                    },
-                                    onClearChat = { viewModel.clearActiveChatThread() },
-                                    onReindexSemantic = { viewModel.reindexSemanticArchive() },
                                     onOpenItem = { itemId -> navController.navigate(ItemDetailRoute(itemId)) },
-                                    onStartProjectFromIdea = { title, body ->
-                                        viewModel.createProject(
-                                            title = title,
-                                            subtitle = "Synthesized from Talk to Your World",
-                                            brainDump = body,
-                                            status = ProjectStatus.IN_PROGRESS,
-                                            coverStyle = CoverStyle.SUNSET,
-                                            onCreated = { id -> openProjectForFormFactor(id, useNavRail) }
-                                        )
-                                    },
-                                    isOnline = isOnline
+                                    onOpenProject = ::openProjectForFormFactor
                                 )
                             }
 
                             composable<ProjectDetailRoute> { entry ->
-                                val projectId = entry.toRoute<ProjectDetailRoute>().projectId
-                                val project = allProjects.firstOrNull { it.id == projectId }
-                                ProjectDetailScreen(
-                                    project = project,
+                                ProjectDetailDestinationHost(
+                                    projectId = entry.toRoute<ProjectDetailRoute>().projectId,
+                                    allProjects = allProjects,
                                     allItems = allItems,
-                                    isSynthesizing = synthesizingProjectId == projectId,
+                                    synthesizingProjectId = synthesizingProjectId,
+                                    semanticIndexStatus = semanticIndexStatus,
+                                    viewModel = viewModel,
                                     onBack = { navController.popBackStack() },
                                     onOpenItem = { itemId -> navController.navigate(ItemDetailRoute(itemId)) },
-                                    onRefreshLens = { p -> viewModel.refreshProjectLens(p) },
-                                    onAddQuickNote = { p, note -> viewModel.addQuickNoteToProject(p, note) },
-                                    onRemoveQuickNote = { p, idx -> viewModel.removeQuickNoteFromProject(p, idx) },
-                                    onEditProjectMeta = { p, newTitle, newSubtitle, newCover ->
-                                        viewModel.saveProjectEditsAndRefresh(
-                                            project = p,
-                                            newTitle = newTitle,
-                                            newSubtitle = newSubtitle,
-                                            newBrainDump = p.brainDump,
-                                            newStatus = p.statusEnum(),
-                                            newCoverStyle = newCover,
-                                            newNotes = p.notes,
-                                            triggerAiRefresh = false
-                                        )
-                                    },
-                                    onSaveBrainDump = { p, dump, st ->
-                                        viewModel.saveProjectEditsAndRefresh(
-                                            project = p,
-                                            newTitle = p.title,
-                                            newSubtitle = p.subtitle,
-                                            newBrainDump = dump,
-                                            newStatus = st,
-                                            newCoverStyle = p.coverStyleEnum(),
-                                            newNotes = p.notes,
-                                            triggerAiRefresh = true
-                                        )
-                                    },
-                                    onTogglePinItem = { p, itemId -> viewModel.togglePinItemInProject(p, itemId) },
-                                    onDeleteProject = { id ->
-                                        viewModel.deleteProject(id) { navController.popBackStack() }
-                                    },
-                                    onExploreInChat = ::openProjectInChat,
-                                    onHybridSearch = { q, pool -> viewModel.searchArchiveHybrid(q, pool) },
-                                    semanticIndexReady = semanticIndexStatus.isVectorSearchReady
+                                    onExploreInChat = ::openProjectInChat
                                 )
                             }
 
                             composable<ItemDetailRoute> { entry ->
-                                val itemId = entry.toRoute<ItemDetailRoute>().itemId
-                                val item = allItems.firstOrNull { it.id == itemId }
-                                val itemInsights by remember(itemId) {
-                                    viewModel.observeItemInsights(itemId)
-                                }.collectAsStateWithLifecycle(ItemDetailInsightsUiState())
-                                ItemDetailScreen(
-                                    item = item,
+                                ItemDetailDestinationHost(
+                                    itemId = entry.toRoute<ItemDetailRoute>().itemId,
+                                    useNavRail = useNavRail,
                                     allItems = allItems,
                                     allProjects = allProjects,
-                                    isEnriching = itemId in enrichingIds,
+                                    allSmartCategories = allSmartCategories,
+                                    enrichingIds = enrichingIds,
+                                    viewModel = viewModel,
                                     onBack = { navController.popBackStack() },
-                                    onToggleBookmark = { viewModel.toggleBookmark(it) },
-                                    onReEnrich = { viewModel.reEnrichItem(it) },
-                                    onUpdateWhisper = { target, w -> viewModel.updateWhisperAndReEnrich(target, w) },
-                                    onUpdateMemoryDetails = { target, title, rawText, rawUrl, whisper, concepts ->
-                                        viewModel.updateMemoryDetails(
-                                            item = target,
-                                            newTitle = title,
-                                            newRawText = rawText,
-                                            newRawUrl = rawUrl,
-                                            newWhisper = whisper,
-                                            newConcepts = concepts
-                                        )
-                                    },
-                                    onDeleteItem = { id ->
-                                        viewModel.deleteItem(id) { navController.popBackStack() }
-                                    },
                                     onOpenRelatedItem = { relId -> navController.navigate(ItemDetailRoute(relId)) },
-                                    onOpenProject = { projId -> openProjectForFormFactor(projId, useNavRail) },
-                                    onPinToProject = { proj, targetId -> viewModel.togglePinItemInProject(proj, targetId) },
-                                    onAskAboutItem = { target ->
-                                        openSeededChat(
-                                            prompt = "Looking at \"${target.title}\" and everything else in my archive, what unexpected connections, next steps, or creative builds does it spark?",
-                                            seedItemIds = listOf(target.id),
-                                            threadTitle = target.title.take(36)
-                                        )
-                                    },
-                                    onConceptClick = ::openArchiveForConcept,
-                                    smartCategories = allSmartCategories,
-                                    onCategoryClick = ::openArchiveForCategory,
-                                    onAcceptClassification = { target -> viewModel.acceptClassificationReview(target) },
-                                    onDismissClassification = { target -> viewModel.dismissClassificationReview(target) },
-                                    onUpdateClassification = { target, cat, newName, intent, proj ->
-                                        viewModel.updateItemClassificationManual(target, cat, newName, intent, proj)
-                                    },
-                                    insightsState = itemInsights,
-                                    onEntityClick = ::openArchiveForEntity,
+                                    onOpenProject = ::openProjectForFormFactor,
+                                    onOpenSeededChat = ::openSeededChat,
+                                    onOpenArchiveForConcept = ::openArchiveForConcept,
+                                    onOpenArchiveForCategory = ::openArchiveForCategory,
+                                    onOpenArchiveForEntity = ::openArchiveForEntity,
                                     onCompareInChat = ::openCompareMemoriesInChat
                                 )
                             }
@@ -708,111 +421,50 @@ fun MemoryFlowAuthenticatedShell(
     }
 
     if (showCaptureSheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { showCaptureSheet = false },
-            sheetState = sheetState,
-            dragHandle = null,
-            containerColor = MaterialTheme.colorScheme.surface
-        ) {
-            CaptureSheetContent(
-                initialMode = CaptureType.URL,
-                isSaving = isCapturing,
-                onDismiss = { showCaptureSheet = false },
-                onSaveLinkOrText = { mode, rawInput, whisper ->
-                    viewModel.captureLinkOrText(mode, rawInput, whisper) { showCaptureSheet = false }
-                },
-                onSaveImage = { uri, whisper, sourceLabel ->
-                    viewModel.captureImage(context, uri, whisper, sourceLabel) { showCaptureSheet = false }
-                },
-                onSaveVoiceMemo = { audioFile, whisper ->
-                    viewModel.captureVoiceMemo(audioFile, whisper) { showCaptureSheet = false }
-                },
-                onSaveDocument = { docUri, whisper ->
-                    viewModel.captureDocument(context, docUri, whisper) { showCaptureSheet = false }
-                }
-            )
-        }
-    }
-
-    if (showReauthDeleteDialog) {
-        AlertDialog(
-            onDismissRequest = { showReauthDeleteDialog = false },
-            title = { Text(stringResource(R.string.settings_reauth_title)) },
-            text = { Text(stringResource(R.string.settings_reauth_body)) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showReauthDeleteDialog = false
-                        onGoogleSignInClicked(
-                            context = context,
-                            credentialManager = credentialManager,
-                            onAuthSuccess = {
-                                val refreshedUser = Firebase.auth.currentUser
-                                if (refreshedUser != null) {
-                                    viewModel.deleteAccountAndAllData(
-                                        user = refreshedUser,
-                                        onDeleted = { signOut(credentialManager = credentialManager, scope = scope) },
-                                        onRequiresRecentLogin = { signOut(credentialManager = credentialManager, scope = scope) }
-                                    )
-                                }
-                            },
-                            onAuthError = {},
-                            scope = scope
-                        )
-                    }
-                ) {
-                    Text(stringResource(R.string.action_reauth_and_delete))
-                }
+        MemoryFlowCaptureModalSheet(
+            isCapturing = isCapturing,
+            onDismiss = { showCaptureSheet = false },
+            onSaveLinkOrText = { mode, rawInput, whisper ->
+                viewModel.captureLinkOrText(mode, rawInput, whisper) { showCaptureSheet = false }
             },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        showReauthDeleteDialog = false
-                        signOut(credentialManager = credentialManager, scope = scope)
-                    }
-                ) {
-                    Text(stringResource(R.string.action_close))
-                }
+            onSaveImage = { uri, whisper, sourceLabel ->
+                viewModel.captureImage(context, uri, whisper, sourceLabel) { showCaptureSheet = false }
+            },
+            onSaveVoiceMemo = { audioFile, whisper ->
+                viewModel.captureVoiceMemo(audioFile, whisper) { showCaptureSheet = false }
+            },
+            onSaveDocument = { docUri, whisper ->
+                viewModel.captureDocument(context, docUri, whisper) { showCaptureSheet = false }
             }
         )
     }
-}
 
-@Composable
-private fun OfflineStatusBanner(visible: Boolean) {
-    AnimatedVisibility(
-        visible = visible,
-        enter = expandVertically(),
-        exit = shrinkVertically()
-    ) {
-        Surface(
-            color = MaterialTheme.colorScheme.secondaryContainer,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("offline_status_banner")
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.CloudOff,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.size(16.dp)
+    if (showReauthDeleteDialog) {
+        ReauthDeleteAccountDialog(
+            onDismiss = { showReauthDeleteDialog = false },
+            onConfirmReauth = {
+                showReauthDeleteDialog = false
+                onGoogleSignInClicked(
+                    context = context,
+                    credentialManager = credentialManager,
+                    onAuthSuccess = {
+                        val refreshedUser = Firebase.auth.currentUser
+                        if (refreshedUser != null) {
+                            viewModel.deleteAccountAndAllData(
+                                user = refreshedUser,
+                                onDeleted = { signOut(credentialManager = credentialManager, scope = scope) },
+                                onRequiresRecentLogin = { signOut(credentialManager = credentialManager, scope = scope) }
+                            )
+                        }
+                    },
+                    onAuthError = {},
+                    scope = scope
                 )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = stringResource(R.string.banner_offline_mode),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                )
+            },
+            onCloseAndSignOut = {
+                showReauthDeleteDialog = false
+                signOut(credentialManager = credentialManager, scope = scope)
             }
-        }
+        )
     }
 }

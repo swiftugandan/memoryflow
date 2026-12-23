@@ -106,16 +106,32 @@
     },
     "ChatThreadMeta": {
       "title": "ChatThreadMeta",
-      "description": "Synced custom title and pinned status for a Talk to Your World conversation thread.",
+      "description": "Synced title, preview summary, message count, and pinned status for a Talk to Your World conversation thread.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
         "threadId": { "type": "string" },
         "customTitle": { "type": "string" },
+        "autoTitle": { "type": "string" },
         "pinned": { "type": "boolean" },
+        "lastMessagePreview": { "type": "string" },
+        "messageCount": { "type": "integer" },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "threadId", "pinned", "updatedAt"]
+    },
+    "ItemMedia": {
+      "title": "ItemMedia",
+      "description": "Lazily fetched thumbnail payload stored separately from hot MemoryItem documents.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "itemId": { "type": "string" },
+        "thumbnailBase64": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "itemId", "thumbnailBase64", "updatedAt"]
     },
     "SmartCategory": {
       "title": "SmartCategory",
@@ -143,6 +159,10 @@
     "/users/{userId}/items/{itemId}": {
       "schema": { "$ref": "#/entities/MemoryItem" },
       "description": "User's private enriched memory archive items."
+    },
+    "/users/{userId}/item_media/{itemId}": {
+      "schema": { "$ref": "#/entities/ItemMedia" },
+      "description": "User's private lazy-fetched thumbnail media payloads."
     },
     "/users/{userId}/projects/{projectId}": {
       "schema": { "$ref": "#/entities/ProjectLens" },

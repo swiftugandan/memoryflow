@@ -13,6 +13,7 @@ import com.example.data.ProjectLens
 import com.example.data.UiState
 import com.example.data.pruneDeletedItemFromProject
 import com.example.data.remote.FirestoreSupport.collisionsCol
+import com.example.data.remote.FirestoreSupport.itemMediaCol
 import com.example.data.remote.FirestoreSupport.itemsCol
 import com.example.data.remote.FirestoreSupport.projectsCol
 import com.example.data.remote.FirestoreSupport.requireUid
@@ -169,6 +170,7 @@ class MemoryItemRepository(private val db: FirebaseFirestore) {
     ): Result<String> = safeRepoCall("createItem", "users/items") {
         val uid = requireUid()
         val ref = itemsCol(db, uid).document()
+        val cleanedThumb = imageBase64Thumbnail?.takeIf { it.isNotBlank() }?.take(300_000)
         val data = mapOf(
             "userId" to uid,
             "type" to type.value,
@@ -177,7 +179,6 @@ class MemoryItemRepository(private val db: FirebaseFirestore) {
             "sourceDomain" to sourceDomain?.take(120),
             "rawText" to rawText?.take(12_000),
             "imageUrl" to imageUrl?.take(2000),
-            "imageBase64Thumbnail" to imageBase64Thumbnail?.take(300_000),
             "userWhisper" to userWhisper?.trim()?.takeIf { it.isNotEmpty() }?.take(500),
             "aiSummary" to initialSummary.take(1500),
             "concepts" to concepts.take(12),
@@ -190,9 +191,32 @@ class MemoryItemRepository(private val db: FirebaseFirestore) {
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         ).filterValues { it != null }
-        ref.set(data).await()
+        if (cleanedThumb != null) {
+            val batch = db.batch()
+            batch.set(ref, data)
+            batch.set(
+                itemMediaCol(db, uid).document(ref.id),
+                mapOf(
+                    "userId" to uid,
+                    "itemId" to ref.id,
+                    "thumbnailBase64" to cleanedThumb,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+        } else {
+            ref.set(data).await()
+        }
         ref.id
     }
+
+    suspend fun fetchItemMediaThumbnail(itemId: String): String? =
+        safeRepoCall("fetchItemMediaThumbnail", "item_media/$itemId") {
+            val uid = requireUid()
+            val doc = itemMediaCol(db, uid).document(itemId).get().await()
+            if (!doc.exists()) return@safeRepoCall null
+            doc.getString("thumbnailBase64")?.takeIf { it.isNotBlank() }
+        }.getOrNull()
 
     suspend fun batchImportKeepNotes(
         notes: List<ImportedKeepNote>,
@@ -202,7 +226,7 @@ class MemoryItemRepository(private val db: FirebaseFirestore) {
         val uid = requireUid()
         if (notes.isEmpty()) return@safeRepoCall 0
         var written = 0
-        notes.chunked(400).forEach { chunk ->
+        notes.chunked(200).forEach { chunk ->
             val batch = db.batch()
             chunk.forEach { note ->
                 val ref = itemsCol(db, uid).document(note.stableId)
@@ -220,7 +244,6 @@ class MemoryItemRepository(private val db: FirebaseFirestore) {
                     "rawUrl" to note.url?.take(2000),
                     "sourceDomain" to "Google Keep",
                     "rawText" to note.body.take(12_000),
-                    "imageBase64Thumbnail" to thumbnailsByNoteId[note.stableId]?.take(290_000),
                     "aiSummary" to note.body.take(240),
                     "concepts" to note.labels.take(12),
                     "entities" to emptyList<String>(),
@@ -233,6 +256,18 @@ class MemoryItemRepository(private val db: FirebaseFirestore) {
                     "updatedAt" to FieldValue.serverTimestamp()
                 ).filterValues { it != null }
                 batch.set(ref, data)
+                val thumb = thumbnailsByNoteId[note.stableId]?.takeIf { it.isNotBlank() }?.take(290_000)
+                if (thumb != null) {
+                    batch.set(
+                        itemMediaCol(db, uid).document(note.stableId),
+                        mapOf(
+                            "userId" to uid,
+                            "itemId" to note.stableId,
+                            "thumbnailBase64" to thumb,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
                 written++
             }
             batch.commit().await()
@@ -408,6 +443,7 @@ class MemoryItemRepository(private val db: FirebaseFirestore) {
         safeRepoCall("deleteItem", "items/$itemId") {
             val uid = requireUid()
             itemsCol(db, uid).document(itemId).delete().await()
+            runCatching { itemMediaCol(db, uid).document(itemId).delete().await() }
             runCatching { cleanupDeletedItemReferences(uid, itemId) }
             Unit
         }

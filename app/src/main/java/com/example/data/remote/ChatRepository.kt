@@ -19,28 +19,11 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
 
 /**
- * Domain repository responsible for World Chat messages and thread metadata.
+ * Domain repository responsible for World Chat messages and per-thread summary metadata.
+ * Uses active-thread-scoped listeners plus transactionally-maintained `chat_threads` summary
+ * documents instead of a permanent global `chat_messages` listener.
  */
 class ChatRepository(private val db: FirebaseFirestore) {
-
-    fun observeChatMessages(userId: String): Flow<UiState<List<WorldChatMessage>>> = callbackFlow {
-        trySend(UiState.Loading)
-        val reg = chatCol(db, userId)
-            .orderBy("createdAt", Query.Direction.DESCENDING)
-            .limit(500)
-            .addSnapshotListener { snap, err ->
-                if (err != null) {
-                    FirestoreErrorHandler.logError("observeChat", "users/$userId/chat_messages", err)
-                    trySend(UiState.Error(FirestoreErrorHandler.userMessage(err)))
-                    return@addSnapshotListener
-                }
-                val list = snap?.documents?.mapNotNull { doc ->
-                    doc.toObject(WorldChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }.orEmpty().asReversed()
-                trySend(UiState.Success(list))
-            }
-        awaitClose { reg.remove() }
-    }
 
     fun observeChatMessagesForThread(
         userId: String,
@@ -72,16 +55,18 @@ class ChatRepository(private val db: FirebaseFirestore) {
         citedItemIds: List<String> = emptyList(),
         ideaTitle: String? = null,
         ideaBody: String? = null,
-        ideaTags: List<String> = emptyList()
+        ideaTags: List<String> = emptyList(),
+        initialCustomTitle: String? = null
     ): Result<String> = safeRepoCall("addChatMessage", "chat_messages") {
         val uid = requireUid()
         val ref = chatCol(db, uid).document()
         val normalizedThread = threadId.trim().ifBlank { DEFAULT_CHAT_THREAD_ID }.take(64)
+        val cleanedText = text.trim().ifBlank { "..." }.take(6000)
         val data = mapOf(
             "userId" to uid,
             "threadId" to normalizedThread,
             "role" to role,
-            "text" to text.trim().ifBlank { "..." }.take(6000),
+            "text" to cleanedText,
             "citedItemIds" to citedItemIds.distinct().take(8),
             "ideaTitle" to ideaTitle?.trim()?.takeIf { it.isNotEmpty() }?.take(160),
             "ideaBody" to ideaBody?.trim()?.takeIf { it.isNotEmpty() }?.take(2000),
@@ -89,47 +74,123 @@ class ChatRepository(private val db: FirebaseFirestore) {
             "createdAt" to FieldValue.serverTimestamp()
         ).filterValues { it != null }
         ref.set(data).await()
+        runCatching {
+            updateThreadSummaryAfterMessage(
+                uid = uid,
+                threadId = normalizedThread,
+                role = role,
+                messageText = cleanedText,
+                initialCustomTitle = initialCustomTitle
+            )
+        }
         ref.id
     }
 
-    suspend fun deleteChatMessage(messageId: String): Result<Unit> =
+    private suspend fun updateThreadSummaryAfterMessage(
+        uid: String,
+        threadId: String,
+        role: String,
+        messageText: String,
+        initialCustomTitle: String?
+    ) {
+        val threadRef = chatThreadsCol(db, uid).document(threadId)
+        val cleanedInitialTitle = initialCustomTitle?.trim()?.takeIf { it.isNotEmpty() }?.take(120)
+        val cleanedPreview = messageText.replace('\n', ' ').trim().take(160)
+
+        db.runTransaction { tx ->
+            val existingSnap = tx.get(threadRef)
+            val existing = if (existingSnap.exists()) {
+                existingSnap.toObject(ChatThreadMeta::class.java)
+            } else null
+
+            val existingCount = existing?.messageCount ?: 0
+            val resolvedCustomTitle = existing?.customTitle?.trim()?.takeIf { it.isNotEmpty() }
+                ?: cleanedInitialTitle
+            val resolvedAutoTitle = existing?.autoTitle?.takeIf { it.isNotBlank() }
+                ?: if (role == "user") messageText.replace('\n', ' ').trim().take(64) else null
+
+            val payload = mutableMapOf<String, Any>(
+                "userId" to uid,
+                "threadId" to threadId,
+                "pinned" to (existing?.pinned == true),
+                "lastMessagePreview" to cleanedPreview,
+                "messageCount" to (existingCount + 1).coerceAtMost(100_000),
+                "lastMessageAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            resolvedCustomTitle?.let { payload["customTitle"] = it.take(120) }
+            resolvedAutoTitle?.takeIf { it.isNotBlank() }?.let { payload["autoTitle"] = it.take(120) }
+            tx.set(threadRef, payload)
+        }.await()
+    }
+
+    suspend fun deleteChatMessage(
+        messageId: String,
+        threadId: String? = null,
+        updatedLastPreview: String? = null
+    ): Result<Unit> =
         safeRepoCall("deleteChatMessage", "chat_messages/$messageId") {
             val uid = requireUid()
-            chatCol(db, uid).document(messageId).delete().await()
+            val msgRef = chatCol(db, uid).document(messageId)
+            val resolvedThreadId = threadId?.trim()?.takeIf { it.isNotEmpty() }
+                ?: runCatching { msgRef.get().await().getString("threadId") }.getOrNull()
+            msgRef.delete().await()
+            if (!resolvedThreadId.isNullOrBlank()) {
+                runCatching {
+                    decrementThreadSummaryAfterDelete(
+                        uid = uid,
+                        threadId = resolvedThreadId.take(64),
+                        updatedLastPreview = updatedLastPreview
+                    )
+                }
+            }
             Unit
         }
+
+    private suspend fun decrementThreadSummaryAfterDelete(
+        uid: String,
+        threadId: String,
+        updatedLastPreview: String?
+    ) {
+        val threadRef = chatThreadsCol(db, uid).document(threadId)
+        val cleanedPreview = updatedLastPreview?.replace('\n', ' ')?.trim()?.take(160)
+        db.runTransaction { tx ->
+            val existingSnap = tx.get(threadRef)
+            if (!existingSnap.exists()) return@runTransaction
+            val existing = existingSnap.toObject(ChatThreadMeta::class.java) ?: return@runTransaction
+            val nextCount = ((existing.messageCount ?: 1) - 1).coerceAtLeast(0)
+            val payload = mutableMapOf<String, Any>(
+                "userId" to uid,
+                "threadId" to threadId,
+                "pinned" to existing.pinned,
+                "messageCount" to nextCount,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            existing.customTitle?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["customTitle"] = it.take(120) }
+            existing.autoTitle?.takeIf { it.isNotBlank() }?.let { payload["autoTitle"] = it.take(120) }
+            val resolvedPreview = cleanedPreview?.takeIf { it.isNotBlank() }
+                ?: existing.lastMessagePreview?.takeIf { it.isNotBlank() }
+            resolvedPreview?.let { payload["lastMessagePreview"] = it.take(240) }
+            existing.lastMessageAt?.let { payload["lastMessageAt"] = it }
+            tx.set(threadRef, payload)
+        }.await()
+    }
 
     suspend fun clearChatThread(threadId: String): Result<Unit> =
         safeRepoCall("clearChatThread", "chat_messages/$threadId") {
             val uid = requireUid()
             val normalized = threadId.trim().ifBlank { DEFAULT_CHAT_THREAD_ID }
-            val matching = if (normalized == DEFAULT_CHAT_THREAD_ID) {
-                chatCol(db, uid).get().await().documents.filter { doc ->
-                    doc.getString("threadId").orEmpty().ifBlank { DEFAULT_CHAT_THREAD_ID } == DEFAULT_CHAT_THREAD_ID
-                }
-            } else {
-                chatCol(db, uid).whereEqualTo("threadId", normalized).get().await().documents
-            }
-            if (matching.isNotEmpty()) {
-                matching.chunked(400).forEach { chunk ->
-                    val batch = db.batch()
-                    chunk.forEach { batch.delete(it.reference) }
-                    batch.commit().await()
-                }
-            }
-            Unit
-        }
-
-    suspend fun clearChatMessages(): Result<Unit> =
-        safeRepoCall("clearChatMessages", "chat_messages") {
-            val uid = requireUid()
-            val snapshot = chatCol(db, uid).get().await()
-            if (!snapshot.isEmpty) {
-                snapshot.documents.chunked(400).forEach { chunk ->
-                    val batch = db.batch()
-                    chunk.forEach { batch.delete(it.reference) }
-                    batch.commit().await()
-                }
+            while (true) {
+                val snap = chatCol(db, uid)
+                    .whereEqualTo("threadId", normalized)
+                    .limit(400)
+                    .get()
+                    .await()
+                if (snap.isEmpty) break
+                val batch = db.batch()
+                snap.documents.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+                if (snap.size() < 400) break
             }
             Unit
         }
@@ -159,18 +220,110 @@ class ChatRepository(private val db: FirebaseFirestore) {
         val uid = requireUid()
         val normalized = threadId.trim().ifBlank { DEFAULT_CHAT_THREAD_ID }.take(64)
         val cleanedTitle = customTitle?.trim()?.take(120)?.takeIf { it.isNotEmpty() }
-        val payload = mutableMapOf<String, Any>(
-            "userId" to uid,
-            "threadId" to normalized,
-            "pinned" to pinned,
-            "updatedAt" to FieldValue.serverTimestamp()
-        )
-        if (cleanedTitle != null) {
-            payload["customTitle"] = cleanedTitle
-        }
-        chatThreadsCol(db, uid).document(normalized).set(payload).await()
+        val threadRef = chatThreadsCol(db, uid).document(normalized)
+
+        db.runTransaction { tx ->
+            val existingSnap = tx.get(threadRef)
+            val existing = if (existingSnap.exists()) {
+                existingSnap.toObject(ChatThreadMeta::class.java)
+            } else null
+
+            val payload = mutableMapOf<String, Any>(
+                "userId" to uid,
+                "threadId" to normalized,
+                "pinned" to pinned,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (cleanedTitle != null) {
+                payload["customTitle"] = cleanedTitle
+            }
+            existing?.autoTitle?.takeIf { it.isNotBlank() }?.let { payload["autoTitle"] = it.take(120) }
+            existing?.lastMessagePreview?.takeIf { it.isNotBlank() }?.let {
+                payload["lastMessagePreview"] = it.take(240)
+            }
+            existing?.messageCount?.let { payload["messageCount"] = it.coerceIn(0, 100_000) }
+            existing?.lastMessageAt?.let { payload["lastMessageAt"] = it }
+            tx.set(threadRef, payload)
+        }.await()
         Unit
     }
+
+    /**
+     * One-time paginated migration for legacy conversations that existed before `chat_threads`
+     * stored message previews and counts. Scans up to 4 pages (2,000 messages) once per user.
+     */
+    suspend fun backfillChatThreadSummaries(userId: String): Result<Int> =
+        safeRepoCall("backfillChatThreadSummaries", "users/$userId/chat_threads") {
+            val uid = requireUid()
+            require(uid == userId) { "Unauthorized chat thread backfill target" }
+
+            val collected = mutableListOf<WorldChatMessage>()
+            var lastCursor: DocumentSnapshot? = null
+            var pages = 0
+            while (pages < BACKFILL_MAX_PAGES) {
+                var query = chatCol(db, uid)
+                    .orderBy("createdAt", Query.Direction.DESCENDING)
+                    .limit(BACKFILL_PAGE_SIZE)
+                if (lastCursor != null) {
+                    query = query.startAfter(lastCursor)
+                }
+                val pageSnap = query.get().await()
+                if (pageSnap.isEmpty) break
+                pageSnap.documents.mapNotNullTo(collected) { doc ->
+                    doc.toObject(WorldChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                lastCursor = pageSnap.documents.lastOrNull()
+                pages++
+                if (pageSnap.size() < BACKFILL_PAGE_SIZE) break
+            }
+            if (collected.isEmpty()) return@safeRepoCall 0
+
+            val messages = collected.asReversed()
+            val existingMetas = chatThreadsCol(db, uid).limit(200).get().await()
+                .documents.mapNotNull { doc ->
+                    doc.toObject(ChatThreadMeta::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.associateBy { it.threadId }
+
+            val grouped = messages.groupBy { it.normalizedThreadId() }
+            var written = 0
+            grouped.entries.chunked(200).forEach { chunk ->
+                val batch = db.batch()
+                var batchOps = 0
+                chunk.forEach { (tid, msgs) ->
+                    val existing = existingMetas[tid]
+                    val alreadySummarized = existing != null &&
+                        existing.messageCount != null &&
+                        existing.messageCount >= msgs.size &&
+                        !existing.lastMessagePreview.isNullOrBlank()
+                    if (alreadySummarized) return@forEach
+
+                    val firstUser = msgs.firstOrNull { it.role == "user" }?.text?.replace('\n', ' ')?.trim()?.take(64)
+                    val lastMsg = msgs.lastOrNull()
+                    val payload = mutableMapOf<String, Any>(
+                        "userId" to uid,
+                        "threadId" to tid.take(64),
+                        "pinned" to (existing?.pinned == true),
+                        "lastMessagePreview" to lastMsg?.text.orEmpty().replace('\n', ' ').trim().take(160),
+                        "messageCount" to msgs.size.coerceAtMost(100_000),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    existing?.customTitle?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                        payload["customTitle"] = it.take(120)
+                    }
+                    (existing?.autoTitle?.takeIf { it.isNotBlank() } ?: firstUser)?.let {
+                        payload["autoTitle"] = it.take(120)
+                    }
+                    lastMsg?.createdAt?.let { payload["lastMessageAt"] = it }
+                    batch.set(chatThreadsCol(db, uid).document(tid.take(64)), payload)
+                    batchOps++
+                    written++
+                }
+                if (batchOps > 0) {
+                    batch.commit().await()
+                }
+            }
+            written
+        }
 
     suspend fun deleteChatThreadMeta(threadId: String): Result<Unit> =
         safeRepoCall("deleteChatThreadMeta", "chat_threads/$threadId") {
@@ -179,4 +332,9 @@ class ChatRepository(private val db: FirebaseFirestore) {
             chatThreadsCol(db, uid).document(normalized).delete().await()
             Unit
         }
+
+    companion object {
+        private const val BACKFILL_PAGE_SIZE = 500L
+        private const val BACKFILL_MAX_PAGES = 4
+    }
 }

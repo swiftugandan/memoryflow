@@ -405,4 +405,97 @@ test("owner can manage smart_categories and classify items while invalid enums, 
   await assertSucceeds(catRef.delete());
 });
 
+test("owner can persist chat_threads summaries and lazy item_media while invalid payloads and cross-user access fail", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+  const later = new Date(Date.now() - 500);
+
+  const threadRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("chat_threads")
+    .doc("thread_summary_1");
+
+  await assertSucceeds(
+    threadRef.set({
+      userId: ALICE_UID,
+      threadId: "thread_summary_1",
+      autoTitle: "Cedar studio acoustics",
+      lastMessagePreview: "Here are 3 acoustic panel notes from your archive...",
+      messageCount: 2,
+      lastMessageAt: now,
+      pinned: false,
+      updatedAt: now,
+    })
+  );
+
+  // Negative messageCount must fail
+  await assertFails(
+    threadRef.update({
+      messageCount: -1,
+      updatedAt: later,
+    })
+  );
+
+  const mediaRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("item_media")
+    .doc("item_media_1");
+
+  await assertSucceeds(
+    mediaRef.set({
+      userId: ALICE_UID,
+      itemId: "item_media_1",
+      thumbnailBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(mediaRef.get());
+
+  // Mismatched itemId must fail
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("item_media")
+      .doc("item_media_2")
+      .set({
+        userId: ALICE_UID,
+        itemId: "wrong_id",
+        thumbnailBase64: "abc123",
+        updatedAt: now,
+      })
+  );
+
+  // Oversized thumbnail (> 300,000 chars) must fail
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("item_media")
+      .doc("item_media_big")
+      .set({
+        userId: ALICE_UID,
+        itemId: "item_media_big",
+        thumbnailBase64: "a".repeat(300001),
+        updatedAt: now,
+      })
+  );
+
+  // Cross-user read/write on item_media must fail
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("item_media").doc("item_media_1").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("item_media").doc("item_media_1").delete()
+  );
+
+  await assertSucceeds(mediaRef.delete());
+  await assertSucceeds(threadRef.delete());
+});
+
+
 

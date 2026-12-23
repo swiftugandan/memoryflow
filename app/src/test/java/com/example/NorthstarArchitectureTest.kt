@@ -182,4 +182,134 @@ class NorthstarArchitectureTest {
 
         assertEquals(listOf("m2", "m3"), changed.map { it.itemId })
     }
+
+    @Test
+    fun chatSessionCoordinator_buildsThreadSummariesFromMetaWithoutGlobalListener() {
+        val olderTs = com.google.firebase.Timestamp(java.util.Date(10_000L))
+        val newerTs = com.google.firebase.Timestamp(java.util.Date(20_000L))
+        val metas = listOf(
+            com.example.data.ChatThreadMeta(
+                threadId = "thread_old",
+                autoTitle = "Acoustics research",
+                lastMessagePreview = "Cedar baffles reduce echo.",
+                messageCount = 4,
+                pinned = true,
+                lastMessageAt = olderTs,
+                updatedAt = olderTs
+            ),
+            com.example.data.ChatThreadMeta(
+                threadId = "thread_recent",
+                customTitle = "Studio Lighting",
+                lastMessagePreview = "Diffused north clerestory",
+                messageCount = 2,
+                pinned = false,
+                lastMessageAt = newerTs,
+                updatedAt = newerTs
+            )
+        )
+        val liveActive = listOf(
+            com.example.data.WorldChatMessage(
+                id = "msg_1",
+                threadId = "thread_brand_new",
+                role = "user",
+                text = "What connects my Japan notes?",
+                createdAt = com.google.firebase.Timestamp(java.util.Date(30_000L))
+            )
+        )
+
+        val summaries = com.example.ui.coordinators.ChatSessionCoordinator.buildThreadSummaries(
+            metas = metas,
+            activeThreadId = "thread_brand_new",
+            activeMessages = liveActive,
+            nowMs = 30_000L
+        )
+
+        assertEquals(3, summaries.size)
+        // New active thread is prepended at index 0, followed by pinned then most-recent
+        assertEquals("thread_brand_new", summaries[0].threadId)
+        assertEquals("What connects my Japan notes?", summaries[0].title)
+        assertEquals(1, summaries[0].messageCount)
+        assertEquals("thread_old", summaries[1].threadId)
+        assertEquals("Acoustics research", summaries[1].title)
+        assertEquals(true, summaries[1].pinned)
+        assertEquals("thread_recent", summaries[2].threadId)
+        assertEquals("Studio Lighting", summaries[2].title)
+    }
+
+    @Test
+    fun corpusInsightsStore_detectsRecurringThemesAndCrossClusterBridges() {
+        val cats = listOf(
+            com.example.data.SmartCategory(id = "c_arch", name = "Architecture"),
+            com.example.data.SmartCategory(id = "c_audio", name = "Audio Craft")
+        )
+        val items = listOf(
+            com.example.data.MemoryItem(
+                id = "i1",
+                title = "Cedar Pavilion",
+                categoryId = "c_arch",
+                concepts = listOf("Acoustic Warmth", "Cedar"),
+                entities = listOf("Tadao Ando")
+            ),
+            com.example.data.MemoryItem(
+                id = "i2",
+                title = "Studio Baffles",
+                categoryId = "c_audio",
+                concepts = listOf("Acoustic Warmth", "Soundproofing"),
+                entities = listOf("Tadao Ando")
+            )
+        )
+        val catalog = com.example.ai.EntityIndexEngine.buildCatalog(
+            archive = items,
+            categoriesById = cats.associateBy { it.id }
+        )
+        val themes = com.example.domain.CorpusInsightsStore.detectRecurringThemes(items)
+        assertEquals(1, themes.size)
+        assertEquals("Acoustic Warmth", themes.first().theme)
+        assertEquals(2, themes.first().clusterCount)
+
+        val bridges = com.example.domain.CorpusInsightsStore.detectCrossClusterBridges(
+            archive = items,
+            categories = cats,
+            entityCatalog = catalog,
+            itemVectors = mapOf(
+                "i1" to floatArrayOf(1f, 0f),
+                "i2" to floatArrayOf(0.95f, 0.31f)
+            )
+        )
+        assertEquals(1, bridges.size)
+        assertEquals(listOf("Tadao Ando"), bridges.first().sharedEntities)
+    }
+
+    @Test
+    fun thumbnailDiskCache_sanitizesTraversalSegments() {
+        val safe = com.example.data.ThumbnailDiskCache.sanitizeSegment("../../etc/passwd")
+        assertEquals("______etc_passwd", safe)
+    }
+
+    @Test
+    fun corpusInsightsStore_signatureChangesForOlderItemsBeyondIndex24() {
+        val baseItems = (0 until 40).map { idx ->
+            com.example.data.MemoryItem(
+                id = "item_$idx",
+                title = "Note $idx",
+                categoryId = "cat_1",
+                concepts = listOf("design"),
+                updatedAt = com.google.firebase.Timestamp(java.util.Date(1_000L + idx))
+            )
+        }
+        val editedItems = baseItems.mapIndexed { idx, item ->
+            if (idx == 35) {
+                item.copy(
+                    categoryId = "cat_2",
+                    concepts = listOf("design", "architecture"),
+                    updatedAt = com.google.firebase.Timestamp(java.util.Date(9_999_000L))
+                )
+            } else {
+                item
+            }
+        }
+        val sigBefore = com.example.domain.CorpusInsightsStore.computeCorpusSignature(baseItems, "item_0", 0)
+        val sigAfter = com.example.domain.CorpusInsightsStore.computeCorpusSignature(editedItems, "item_0", 0)
+        assertTrue(sigBefore != sigAfter)
+    }
 }

@@ -1,12 +1,14 @@
 package com.example.work
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.util.Log
 import androidx.work.ListenableWorker.Result
 import com.example.ai.EMBEDDER_MODEL_VERSION
 import com.example.app.AppContainer
 import com.example.data.CaptureType
 import com.example.data.EnrichmentStatus
+import com.example.data.HighResImageStore
 import com.example.data.ImageHelper
 import com.example.data.VoiceMemoRecorder
 import com.example.data.local.VectorBlobCodec
@@ -48,9 +50,16 @@ internal class SingleItemEnrichmentHandler(
             return Result.success()
         }
 
-        var loadedBitmap = if (item.captureTypeEnum() == CaptureType.IMAGE) {
+        var loadedBitmap = if (item.captureTypeEnum() == CaptureType.IMAGE ||
+            item.captureTypeEnum() == CaptureType.DOCUMENT
+        ) {
+            val highResFile = HighResImageStore.getExistingImageFile(appContext, userId, item.id)
             ImageHelper.loadTempAiBitmap(appContext, tempImagePath)
-                ?: ImageHelper.decodeBase64ToBitmap(item.imageBase64Thumbnail)
+                ?: highResFile?.let { runCatching { BitmapFactory.decodeFile(it.absolutePath) }.getOrNull() }
+                ?: ImageHelper.decodeBase64ToBitmap(
+                    item.imageBase64Thumbnail?.takeIf { it.isNotBlank() }
+                        ?: repository.fetchItemMediaThumbnail(item.id)
+                )
         } else null
 
         val audioBytes = if (tempAudioFile != null) {

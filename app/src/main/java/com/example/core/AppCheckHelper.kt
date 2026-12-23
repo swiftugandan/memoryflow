@@ -64,8 +64,6 @@ fun configureAppCheck(context: Context, intent: Intent?) {
     }
 }
 
-fun isAppCheckConfigured(): Boolean = appCheckConfigured
-
 /**
  * Cold-start safety guard for background WorkManager workers.
  * Only initializes App Check when no Activity has already configured it in the current process,

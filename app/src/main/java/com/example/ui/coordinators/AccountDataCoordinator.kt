@@ -13,6 +13,7 @@ import com.example.data.ImageHelper
 import com.example.data.MemoryItem
 import com.example.data.MemoryRepository
 import com.example.data.ProjectLens
+import com.example.data.ThumbnailDiskCache
 import com.example.data.VoiceMemoRecorder
 import com.example.work.EnrichmentScheduler
 import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
@@ -45,7 +46,8 @@ internal class AccountDataCoordinator(
     private val stopActiveChat: () -> Unit,
     private val commitPendingDeletes: suspend () -> Unit,
     private val clearPendingDeleteState: () -> Unit,
-    private val postFeedback: (String, Boolean) -> Unit
+    private val postFeedback: (String, Boolean) -> Unit,
+    private val thumbnailDiskCache: ThumbnailDiskCache = ThumbnailDiskCache()
 ) {
     private val _isImportingKeep = MutableStateFlow(false)
     val isImportingKeep: StateFlow<Boolean> = _isImportingKeep.asStateFlow()
@@ -65,6 +67,7 @@ internal class AccountDataCoordinator(
             themePreferences.clearUserInsightState()
             withContext(Dispatchers.IO) {
                 HighResImageStore.clearForUser(appContext, currentUserId)
+                thumbnailDiskCache.clearForUser(appContext, currentUserId)
             }
             onCleared()
         }
@@ -97,6 +100,12 @@ internal class AccountDataCoordinator(
                         if (imgBytes != null && imgBytes.isNotEmpty()) {
                             ImageHelper.encodeThumbnailFromBytes(imgBytes)?.let { b64 ->
                                 thumbnailsByNoteId[note.stableId] = b64
+                                thumbnailDiskCache.putBase64Thumbnail(
+                                    context = appContext,
+                                    userId = currentUserId,
+                                    itemId = note.stableId,
+                                    base64 = b64
+                                )
                             }
                             HighResImageStore.saveFromBytes(appContext, currentUserId, note.stableId, imgBytes)
                         }
@@ -166,6 +175,7 @@ internal class AccountDataCoordinator(
                 semanticIndexManager.clearLocalCacheForUser()
                 withContext(Dispatchers.IO) {
                     HighResImageStore.clearForUser(appContext, user.uid)
+                    thumbnailDiskCache.clearForUser(appContext, user.uid)
                     ImageHelper.cleanupStaleCaptures(appContext, maxAgeMs = 0L)
                     VoiceMemoRecorder.cleanupStaleMemos(appContext, maxAgeMs = 0L)
                 }

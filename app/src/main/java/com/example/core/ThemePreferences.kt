@@ -27,6 +27,7 @@ class ThemePreferences(private val context: Context) {
     private val dailyDotDismissedDayKey = intPreferencesKey("daily_dot_dismissed_day")
     private val dailyDotDismissedIdsKey = stringSetPreferencesKey("daily_dot_dismissed_ids")
     private val lastBridgeBackfillFingerprintKey = stringPreferencesKey("last_bridge_backfill_fingerprint")
+    private val chatThreadBackfilledUidKey = stringPreferencesKey("chat_thread_summary_backfilled_uid")
 
     val themeModeFlow: Flow<ThemeMode> = context.memoryFlowSettingsStore.data.map { prefs ->
         val raw = prefs[themeModeKey]
@@ -54,6 +55,10 @@ class ThemePreferences(private val context: Context) {
 
     val lastBridgeBackfillFingerprintFlow: Flow<String> = context.memoryFlowSettingsStore.data.map { prefs ->
         prefs[lastBridgeBackfillFingerprintKey] ?: ""
+    }
+
+    val chatThreadBackfilledUidFlow: Flow<String> = context.memoryFlowSettingsStore.data.map { prefs ->
+        prefs[chatThreadBackfilledUidKey] ?: ""
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {
@@ -99,11 +104,18 @@ class ThemePreferences(private val context: Context) {
         }
     }
 
+    suspend fun setChatThreadBackfilledUid(uid: String) {
+        context.memoryFlowSettingsStore.edit { prefs ->
+            prefs[chatThreadBackfilledUidKey] = uid
+        }
+    }
+
     suspend fun clearUserInsightState() {
         context.memoryFlowSettingsStore.edit { prefs ->
             prefs.remove(dailyDotDismissedDayKey)
             prefs.remove(dailyDotDismissedIdsKey)
             prefs.remove(lastBridgeBackfillFingerprintKey)
+            prefs.remove(chatThreadBackfilledUidKey)
         }
     }
 

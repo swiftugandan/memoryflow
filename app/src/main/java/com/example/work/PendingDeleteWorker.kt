@@ -45,7 +45,9 @@ class PendingDeleteWorker(
                     if (res.isSuccess) {
                         runCatching { dao.deleteCachedMemory(uid, entry.targetId) }
                         runCatching { dao.deleteEmbedding(uid, entry.targetId) }
+                        runCatching { dao.deleteEdgesForItem(uid, entry.targetId) }
                         HighResImageStore.deleteImage(applicationContext, uid, entry.targetId)
+                        container.thumbnailDiskCache.deleteThumbnail(applicationContext, uid, entry.targetId)
                         runCatching { dao.deletePendingDelete(entry.key) }
                     } else {
                         anyFailure = true

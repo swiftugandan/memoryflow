@@ -16,6 +16,7 @@ import com.example.data.MemoryRepository
 import com.example.data.ProjectLens
 import com.example.data.ProjectStatus
 import com.example.data.SmartCategory
+import com.example.data.ThumbnailDiskCache
 import com.example.data.UrlMetadataExtractor
 import com.example.data.VoiceMemoRecorder
 import com.example.domain.InFlightEnrichmentRegistry
@@ -49,7 +50,8 @@ class CaptureCoordinator(
     private val autoRouteProjectsEnabled: () -> Boolean,
     private val vectorsSnapshot: () -> Map<String, FloatArray>,
     private val embedQuery: suspend (String) -> FloatArray?,
-    private val postFeedback: (message: String, isError: Boolean) -> Unit
+    private val postFeedback: (message: String, isError: Boolean) -> Unit,
+    private val thumbnailDiskCache: ThumbnailDiskCache = ThumbnailDiskCache()
 ) {
 
     private val _isCapturing = MutableStateFlow(false)
@@ -145,6 +147,12 @@ class CaptureCoordinator(
 
             created.onSuccess { newId ->
                 HighResImageStore.saveFromUri(context, currentUserId, newId, imageUri)
+                thumbnailDiskCache.putBase64Thumbnail(
+                    context = appContext,
+                    userId = currentUserId,
+                    itemId = newId,
+                    base64 = prepared.base64Thumbnail
+                )
                 ImageHelper.deleteTempCapture(context, imageUri.toString())
                 postFeedback("Image saved! Analyzing visual details...", false)
                 onSaved()
@@ -269,6 +277,14 @@ class CaptureCoordinator(
                         bitmap = extracted.pdfPageBitmaps.first()
                     )
                 }
+                if (!extracted.thumbnailBase64.isNullOrBlank()) {
+                    thumbnailDiskCache.putBase64Thumbnail(
+                        context = appContext,
+                        userId = currentUserId,
+                        itemId = newId,
+                        base64 = extracted.thumbnailBase64
+                    )
+                }
                 postFeedback("Document saved! Analyzing content...", false)
                 onSaved()
                 val syntheticItem = MemoryItem(
@@ -313,7 +329,9 @@ class CaptureCoordinator(
                     if (localFile != null) {
                         BitmapFactory.decodeFile(localFile.absolutePath)
                     } else {
-                        ImageHelper.decodeBase64ToBitmap(item.imageBase64Thumbnail)
+                        val b64 = item.imageBase64Thumbnail?.takeIf { it.isNotBlank() }
+                            ?: repository.fetchItemMediaThumbnail(item.id)
+                        ImageHelper.decodeBase64ToBitmap(b64)
                     }
                 }
             } else null

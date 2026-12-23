@@ -6,6 +6,7 @@ import com.example.data.MemoryItem
 import com.example.data.MemoryRepository
 import com.example.data.local.CachedMemoryEntity
 import com.example.data.local.FtsQueryBuilder
+import com.example.data.local.MemoryEdgeEntity
 import com.example.data.local.MemoryEmbeddingEntity
 import com.example.data.local.SemanticCacheDao
 import com.example.data.local.VectorBlobCodec
@@ -126,6 +127,8 @@ class SemanticIndexManager(
                     val changedEntities = filterChangedEntities(incomingEntities, existingById)
                     if (changedEntities.isNotEmpty()) {
                         changedEntities.chunked(200).forEach { dao.upsertCachedMemories(it) }
+                        val changedIds = changedEntities.map { it.itemId }.toSet()
+                        syncExplicitEdgesForItems(snapshot.addedOrModified.filter { it.id in changedIds })
                     }
                 }
 
@@ -139,6 +142,7 @@ class SemanticIndexManager(
                     safeDeletions.forEach { staleId ->
                         dao.deleteCachedMemory(userId, staleId)
                         dao.deleteEmbedding(userId, staleId)
+                        dao.deleteEdgesForItem(userId, staleId)
                         if (vectorMap.remove(staleId) != null) vectorsPruned = true
                         hashMap.remove(staleId)
                     }
@@ -180,19 +184,6 @@ class SemanticIndexManager(
         }
     }
 
-    /**
-     * Compatibility overload for callers passing a full live list without documentChanges.
-     */
-    fun onLiveItemsSnapshot(liveItems: List<MemoryItem>) {
-        onLiveItemsDelta(
-            FirestoreItemSnapshot(
-                items = liveItems,
-                addedOrModified = liveItems,
-                removedDocs = emptyList()
-            )
-        )
-    }
-
     fun onItemDeleted(itemId: String) {
         val removed = vectorMap.remove(itemId) != null
         hashMap.remove(itemId)
@@ -201,6 +192,7 @@ class SemanticIndexManager(
             try {
                 dao.deleteCachedMemory(userId, itemId)
                 dao.deleteEmbedding(userId, itemId)
+                dao.deleteEdgesForItem(userId, itemId)
             } catch (_: Exception) {
             }
         }
@@ -266,12 +258,48 @@ class SemanticIndexManager(
         staleIds.forEach { staleId ->
             dao.deleteCachedMemory(userId, staleId)
             dao.deleteEmbedding(userId, staleId)
+            dao.deleteEdgesForItem(userId, staleId)
             vectorMap.remove(staleId)
             hashMap.remove(staleId)
         }
         if (allCloudItems.isNotEmpty()) {
             val entities = allCloudItems.map { CachedMemoryEntity.fromMemoryItem(userId, it) }
             entities.chunked(200).forEach { dao.upsertCachedMemories(it) }
+            syncExplicitEdgesForItems(allCloudItems)
+        }
+    }
+
+    private suspend fun syncExplicitEdgesForItems(items: List<MemoryItem>) {
+        if (items.isEmpty()) return
+        val nowMs = System.currentTimeMillis()
+        val sourceIds = mutableListOf<String>()
+        val edgesToUpsert = mutableListOf<MemoryEdgeEntity>()
+        items.forEach { item ->
+            if (item.id.isBlank()) return@forEach
+            sourceIds.add(item.id)
+            item.relatedItemIds.forEachIndexed { idx, targetId ->
+                if (targetId.isNotBlank() && targetId != item.id) {
+                    val rationale = item.relatedBridges.getOrNull(idx)?.trim()?.take(160)
+                    edgesToUpsert.add(
+                        MemoryEdgeEntity(
+                            userId = userId,
+                            sourceId = item.id,
+                            targetId = targetId,
+                            kind = MemoryEdgeEntity.KIND_EXPLICIT_BRIDGE,
+                            weight = 1.0f,
+                            rationale = rationale,
+                            updatedAtEpochMs = nowMs
+                        )
+                    )
+                }
+            }
+        }
+        if (sourceIds.isNotEmpty()) {
+            dao.replaceExplicitEdgesForItems(
+                userId = userId,
+                sourceIds = sourceIds,
+                edges = edgesToUpsert
+            )
         }
     }
 
@@ -454,6 +482,14 @@ class SemanticIndexManager(
         }
     }
 
+    suspend fun getGraphEdgesForItem(itemId: String, limit: Int = 24): List<MemoryEdgeEntity> {
+        if (itemId.isBlank()) return emptyList()
+        return withContext(Dispatchers.IO) {
+            runCatching { dao.getEdgesTouchingItem(userId, itemId, limit) }
+                .getOrDefault(emptyList())
+        }
+    }
+
     suspend fun clearLocalCacheForUser() {
         indexingJob?.cancel()
         backfillJob?.cancel()
@@ -466,6 +502,7 @@ class SemanticIndexManager(
                 dao.clearCachedMemoriesForUser(userId)
                 dao.clearEmbeddingsForUser(userId)
                 dao.clearPendingDeletesForUser(userId)
+                dao.clearEdgesForUser(userId)
             } catch (_: Exception) {
             }
         }

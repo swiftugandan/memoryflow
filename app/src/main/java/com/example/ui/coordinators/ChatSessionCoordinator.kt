@@ -6,6 +6,7 @@ import com.example.ai.WorldChatAgent
 import com.example.ai.WorldChatEvent
 import com.example.ai.WorldChatReply
 import com.example.core.FirestoreErrorHandler
+import com.example.core.ThemePreferences
 import com.example.data.ChatThreadMeta
 import com.example.data.ChatThreadSummary
 import com.example.data.DEFAULT_CHAT_THREAD_ID
@@ -38,20 +39,25 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 private const val CHAT_COORD_TAG = "ChatSessionCoordinator"
 
+/**
+ * Coordinates World Chat sessions using ONLY:
+ * 1. Lightweight `chat_threads` summary metadata for the thread switcher
+ * 2. Active-thread-scoped `chat_messages` listener (`whereEqualTo("threadId", activeThreadId)`)
+ * Plus a one-time legacy thread summary backfill per user.
+ */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatSessionCoordinator(
     private val currentUserId: String,
     private val repository: MemoryRepository,
     private val chatAgent: WorldChatAgent,
+    private val themePreferences: ThemePreferences,
     private val scope: CoroutineScope,
     private val itemsState: StateFlow<UiState<List<MemoryItem>>>,
     private val projectsState: StateFlow<UiState<List<ProjectLens>>>,
-    private val chatState: StateFlow<UiState<List<WorldChatMessage>>>,
     private val chatThreadMetasState: StateFlow<UiState<List<ChatThreadMeta>>>,
     private val currentItems: () -> List<MemoryItem>,
     private val currentProjects: () -> List<ProjectLens>,
     private val currentSmartCategories: () -> List<SmartCategory>,
-    private val currentChat: () -> List<WorldChatMessage>,
     private val vectorsSnapshot: () -> Map<String, FloatArray>,
     private val embedQuery: suspend (String) -> FloatArray?,
     private val postFeedback: (message: String, isError: Boolean) -> Unit
@@ -62,77 +68,23 @@ class ChatSessionCoordinator(
 
     val activeChatState: StateFlow<UiState<List<WorldChatMessage>>> = activeThreadId
         .flatMapLatest { threadId ->
-            if (threadId == DEFAULT_CHAT_THREAD_ID) {
-                combine(
-                    repository.observeChatMessagesForThread(currentUserId, DEFAULT_CHAT_THREAD_ID),
-                    chatState
-                ) { threadRes, globalRes ->
-                    when {
-                        threadRes is UiState.Success && globalRes is UiState.Success -> {
-                            val legacy = globalRes.data.filter { it.normalizedThreadId() == DEFAULT_CHAT_THREAD_ID }
-                            val merged = (threadRes.data + legacy)
-                                .distinctBy { it.id }
-                                .sortedBy { it.createdAt?.toDate()?.time ?: Long.MAX_VALUE }
-                            UiState.Success(merged)
-                        }
-                        threadRes is UiState.Success -> threadRes
-                        globalRes is UiState.Success -> UiState.Success(
-                            globalRes.data.filter { it.normalizedThreadId() == DEFAULT_CHAT_THREAD_ID }
-                        )
-                        threadRes is UiState.Error -> threadRes
-                        else -> UiState.Loading
-                    }
-                }
-            } else {
-                repository.observeChatMessagesForThread(currentUserId, threadId)
-            }
+            repository.observeChatMessagesForThread(currentUserId, threadId)
         }
         .safeUiState("active_chat_thread")
 
     val chatThreads: StateFlow<List<ChatThreadSummary>> = combine(
-        chatState,
+        chatThreadMetasState,
         activeThreadId,
-        chatThreadMetasState
-    ) { state, currentThread, metasState ->
-        val messages = (state as? UiState.Success)?.data.orEmpty()
-        val metasById = (metasState as? UiState.Success)?.data.orEmpty().associateBy { it.threadId }
-        val grouped = messages.groupBy { it.normalizedThreadId() }
-        val summaries = grouped.map { (tid, msgs) ->
-            val firstUser = msgs.firstOrNull { it.role == "user" }?.text?.trim()
-            val lastMsg = msgs.lastOrNull()
-            val meta = metasById[tid]
-            val defaultTitle = firstUser?.take(48)
-                ?: if (tid == DEFAULT_CHAT_THREAD_ID) "Main Conversation" else "Conversation"
-            ChatThreadSummary(
-                threadId = tid,
-                title = meta?.customTitle?.takeIf { it.isNotBlank() } ?: defaultTitle,
-                lastMessagePreview = lastMsg?.text?.trim()?.take(80).orEmpty(),
-                messageCount = msgs.size,
-                updatedAtMillis = lastMsg?.createdAt?.toDate()?.time ?: 0L,
-                pinned = meta?.pinned == true,
-                customTitle = meta?.customTitle
-            )
-        }.sortedWith(
-            compareByDescending<ChatThreadSummary> { it.pinned }
-                .thenByDescending { it.updatedAtMillis }
-        ).toMutableList()
-
-        if (summaries.none { it.threadId == currentThread }) {
-            val meta = metasById[currentThread]
-            summaries.add(
-                0,
-                ChatThreadSummary(
-                    threadId = currentThread,
-                    title = meta?.customTitle?.takeIf { it.isNotBlank() } ?: "New Conversation",
-                    lastMessagePreview = "Start asking about your saved world...",
-                    messageCount = 0,
-                    updatedAtMillis = System.currentTimeMillis(),
-                    pinned = meta?.pinned == true,
-                    customTitle = meta?.customTitle
-                )
-            )
-        }
-        summaries.toList()
+        activeChatState
+    ) { metasState, currentThread, activeState ->
+        val metas = (metasState as? UiState.Success)?.data.orEmpty()
+        val activeMessages = (activeState as? UiState.Success)?.data.orEmpty()
+        buildThreadSummaries(
+            metas = metas,
+            activeThreadId = currentThread,
+            activeMessages = activeMessages,
+            nowMs = System.currentTimeMillis()
+        )
     }.stateIn(scope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _chatStreamingState = MutableStateFlow(ChatStreamingState())
@@ -142,6 +94,23 @@ class ChatSessionCoordinator(
     private var lastFailedChatPrompt: String? = null
     private var lastFailedThreadId: String? = null
     private var lastFailedSeedItemIds: List<String> = emptyList()
+
+    init {
+        scope.launch {
+            val backfilledUid = runCatching {
+                themePreferences.chatThreadBackfilledUidFlow.first()
+            }.getOrDefault("")
+            if (backfilledUid != currentUserId) {
+                repository.backfillChatThreadSummaries(currentUserId)
+                    .onSuccess {
+                        runCatching { themePreferences.setChatThreadBackfilledUid(currentUserId) }
+                    }
+            }
+        }
+    }
+
+    private fun currentActiveMessages(): List<WorldChatMessage> =
+        (activeChatState.value as? UiState.Success)?.data.orEmpty()
 
     fun startNewChatThread() {
         stopChatGeneration(savePartial = false)
@@ -191,14 +160,13 @@ class ChatSessionCoordinator(
         threadTitle: String? = null
     ) {
         startNewChatThread()
-        val tid = _activeThreadId.value
         val cleanedTitle = threadTitle?.trim()?.takeIf { it.isNotEmpty() }?.take(80)
-        if (cleanedTitle != null) {
-            scope.launch {
-                runCatching { repository.upsertChatThreadMeta(tid, cleanedTitle, pinned = false) }
-            }
-        }
-        askWorld(question = prompt, saveUserMessage = true, seedItemIds = seedItemIds)
+        askWorld(
+            question = prompt,
+            saveUserMessage = true,
+            seedItemIds = seedItemIds,
+            initialCustomTitle = cleanedTitle
+        )
     }
 
     fun updateChatThreadMeta(threadId: String, customTitle: String?, pinned: Boolean) {
@@ -212,7 +180,8 @@ class ChatSessionCoordinator(
         question: String,
         saveUserMessage: Boolean = true,
         attachedBitmap: Bitmap? = null,
-        seedItemIds: List<String> = emptyList()
+        seedItemIds: List<String> = emptyList(),
+        initialCustomTitle: String? = null
     ) {
         val rawTrimmed = question.trim()
         if ((rawTrimmed.isEmpty() && attachedBitmap == null) || _chatStreamingState.value.isStreaming) {
@@ -251,14 +220,14 @@ class ChatSessionCoordinator(
                 }
             }
 
-            val threadHistory = ((activeChatState.value as? UiState.Success)?.data
-                ?: currentChat().filter { it.normalizedThreadId() == targetThreadId })
+            val threadHistory = currentActiveMessages()
 
             if (saveUserMessage) {
                 val writeResult = repository.addChatMessage(
                     role = "user",
                     text = persistedUserText,
-                    threadId = targetThreadId
+                    threadId = targetThreadId,
+                    initialCustomTitle = initialCustomTitle
                 )
                 if (writeResult.isFailure) {
                     val err = writeResult.exceptionOrNull()
@@ -409,14 +378,18 @@ class ChatSessionCoordinator(
 
     fun regenerateLastReply() {
         if (_chatStreamingState.value.isStreaming) return
-        val tid = _activeThreadId.value
-        val threadMsgs = currentChat().filter { it.normalizedThreadId() == tid }
+        val threadMsgs = currentActiveMessages()
         val lastModel = threadMsgs.lastOrNull { it.role == "model" }
         val lastUser = threadMsgs.lastOrNull { it.role == "user" } ?: return
 
         scope.launch {
             if (lastModel != null && threadMsgs.lastOrNull()?.id == lastModel.id) {
-                repository.deleteChatMessage(lastModel.id)
+                val previousPreview = threadMsgs.dropLast(1).lastOrNull()?.text
+                repository.deleteChatMessage(
+                    messageId = lastModel.id,
+                    threadId = _activeThreadId.value,
+                    updatedLastPreview = previousPreview
+                )
             }
             askWorld(lastUser.text, saveUserMessage = false)
         }
@@ -427,7 +400,7 @@ class ChatSessionCoordinator(
         val tid = lastFailedThreadId ?: _activeThreadId.value
         val seeds = lastFailedSeedItemIds
         _activeThreadId.value = tid
-        val threadMsgs = currentChat().filter { it.normalizedThreadId() == tid }
+        val threadMsgs = currentActiveMessages()
         val alreadyPersisted = threadMsgs.lastOrNull()?.let {
             it.role == "user" && it.text.trim().equals(prompt.trim(), ignoreCase = true)
         } == true
@@ -471,4 +444,82 @@ class ChatSessionCoordinator(
                 emit(UiState.Error(FirestoreErrorHandler.userMessage(err)))
             }
         }.stateIn(scope, SharingStarted.WhileSubscribed(5_000), UiState.Loading)
+
+    companion object {
+        /**
+         * Pure thread-switcher summary builder using `chat_threads` metadata plus live active-thread
+         * messages, eliminating the need for a permanent global `chat_messages` listener.
+         */
+        fun buildThreadSummaries(
+            metas: List<ChatThreadMeta>,
+            activeThreadId: String,
+            activeMessages: List<WorldChatMessage>,
+            nowMs: Long = System.currentTimeMillis()
+        ): List<ChatThreadSummary> {
+            val metasById = metas
+                .filter { it.threadId.isNotBlank() }
+                .associateBy { it.threadId }
+
+            val summaries = metasById.values.map { meta ->
+                val isActive = meta.threadId == activeThreadId
+                val liveMsgs = if (isActive) activeMessages else emptyList()
+                val liveFirstUser = liveMsgs.firstOrNull { it.role == "user" }?.text?.trim()?.take(48)
+                val liveLast = liveMsgs.lastOrNull()
+                val fallbackTitle = if (meta.threadId == DEFAULT_CHAT_THREAD_ID) {
+                    "Main Conversation"
+                } else {
+                    "Conversation"
+                }
+                val resolvedTitle = meta.customTitle?.takeIf { it.isNotBlank() }
+                    ?: meta.autoTitle?.takeIf { it.isNotBlank() }
+                    ?: liveFirstUser
+                    ?: fallbackTitle
+                val resolvedCount = maxOf(meta.messageCount ?: 0, liveMsgs.size)
+                val resolvedPreview = liveLast?.text?.trim()?.take(80)
+                    ?: meta.lastMessagePreview?.trim()?.take(80)
+                    ?: ""
+                val resolvedUpdatedMs = maxOf(
+                    liveLast?.createdAt?.toDate()?.time ?: 0L,
+                    meta.lastMessageAt?.toDate()?.time ?: 0L,
+                    meta.updatedAt?.toDate()?.time ?: 0L
+                )
+                ChatThreadSummary(
+                    threadId = meta.threadId,
+                    title = resolvedTitle,
+                    lastMessagePreview = resolvedPreview,
+                    messageCount = resolvedCount,
+                    updatedAtMillis = resolvedUpdatedMs,
+                    pinned = meta.pinned,
+                    customTitle = meta.customTitle
+                )
+            }.sortedWith(
+                compareByDescending<ChatThreadSummary> { it.pinned }
+                    .thenByDescending { it.updatedAtMillis }
+            ).toMutableList()
+
+            if (summaries.none { it.threadId == activeThreadId }) {
+                val firstUser = activeMessages.firstOrNull { it.role == "user" }?.text?.trim()?.take(48)
+                val lastMsg = activeMessages.lastOrNull()
+                val title = firstUser ?: if (activeThreadId == DEFAULT_CHAT_THREAD_ID && activeMessages.isNotEmpty()) {
+                    "Main Conversation"
+                } else {
+                    "New Conversation"
+                }
+                summaries.add(
+                    0,
+                    ChatThreadSummary(
+                        threadId = activeThreadId,
+                        title = title,
+                        lastMessagePreview = lastMsg?.text?.trim()?.take(80)
+                            ?: "Start asking about your saved world...",
+                        messageCount = activeMessages.size,
+                        updatedAtMillis = lastMsg?.createdAt?.toDate()?.time ?: nowMs,
+                        pinned = false,
+                        customTitle = null
+                    )
+                )
+            }
+            return summaries.toList()
+        }
+    }
 }

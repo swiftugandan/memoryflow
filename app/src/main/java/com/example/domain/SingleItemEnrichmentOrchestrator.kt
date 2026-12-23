@@ -15,6 +15,7 @@ import com.example.data.ProjectLens
 import com.example.data.SmartCategory
 import com.example.data.UrlMetadataExtractor
 import com.example.data.local.CachedMemoryEntity
+import com.example.data.local.MemoryEdgeEntity
 import com.example.data.local.SemanticCacheDao
 import kotlinx.coroutines.CancellationException
 import java.util.concurrent.ConcurrentHashMap
@@ -315,6 +316,24 @@ class SingleItemEnrichmentOrchestrator(
                 runCatching {
                     cacheDao.upsertCachedMemories(
                         listOf(CachedMemoryEntity.fromMemoryItem(request.userId, updatedItem))
+                    )
+                    val nowMs = System.currentTimeMillis()
+                    val explicitEdges = updatedItem.relatedItemIds.mapIndexedNotNull { idx, targetId ->
+                        if (targetId.isBlank() || targetId == updatedItem.id) return@mapIndexedNotNull null
+                        MemoryEdgeEntity(
+                            userId = request.userId,
+                            sourceId = updatedItem.id,
+                            targetId = targetId,
+                            kind = MemoryEdgeEntity.KIND_EXPLICIT_BRIDGE,
+                            weight = 1.0f,
+                            rationale = updatedItem.relatedBridges.getOrNull(idx)?.trim()?.take(160),
+                            updatedAtEpochMs = nowMs
+                        )
+                    }
+                    cacheDao.replaceExplicitEdgesForItems(
+                        userId = request.userId,
+                        sourceIds = listOf(updatedItem.id),
+                        edges = explicitEdges
                     )
                 }
             }

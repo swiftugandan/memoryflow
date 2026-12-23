@@ -18,6 +18,8 @@ import androidx.compose.material.icons.outlined.StickyNote2
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,10 +37,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.app.appContainer
 import com.example.data.CaptureType
 import com.example.data.CoverStyle
 import com.example.data.HighResImageStore
-import com.example.data.ImageHelper
 import com.example.data.MemoryItem
 import com.example.ui.theme.AmberFlame
 import com.example.ui.theme.ForestPrimary
@@ -152,6 +154,7 @@ fun MemoryItemThumb(
     preferHighRes: Boolean = false
 ) {
     val context = LocalContext.current
+    val container = remember(context) { context.appContainer }
     val highResFile = remember(item.id, item.userId, preferHighRes) {
         if (preferHighRes && item.userId.isNotBlank() && item.id.isNotBlank()) {
             HighResImageStore.getExistingImageFile(context, item.userId, item.id)
@@ -159,8 +162,47 @@ fun MemoryItemThumb(
             null
         }
     }
-    val decodedBitmap: Bitmap? = remember(item.imageBase64Thumbnail, highResFile) {
-        if (highResFile == null) ImageHelper.decodeBase64ToBitmap(item.imageBase64Thumbnail) else null
+    val initialMemBitmap = remember(item.id, item.userId, highResFile) {
+        if (highResFile == null) {
+            container.thumbnailDiskCache.getCachedInMemory(item.userId, item.id)
+        } else {
+            null
+        }
+    }
+    val shouldCheckRemoteMedia = remember(item.type, item.imageUrl, item.imageBase64Thumbnail) {
+        val type = item.captureTypeEnum()
+        item.imageUrl.isNullOrBlank() &&
+            item.imageBase64Thumbnail.isNullOrBlank() &&
+            (type == CaptureType.IMAGE || type == CaptureType.DOCUMENT || type == CaptureType.KEEP)
+    }
+    val decodedBitmap: Bitmap? by produceState(
+        initialValue = initialMemBitmap,
+        key1 = item.id,
+        key2 = item.imageBase64Thumbnail,
+        key3 = highResFile
+    ) {
+        if (highResFile != null) {
+            value = null
+            return@produceState
+        }
+        val needsLookup = !item.imageBase64Thumbnail.isNullOrBlank() || shouldCheckRemoteMedia
+        if (!needsLookup) {
+            value = null
+            return@produceState
+        }
+        value = container.thumbnailDiskCache.loadThumbnail(
+            context = context,
+            userId = item.userId,
+            itemId = item.id,
+            inlineBase64 = item.imageBase64Thumbnail,
+            fetchRemoteMedia = {
+                if (shouldCheckRemoteMedia && item.id.isNotBlank()) {
+                    container.memoryRepository.fetchItemMediaThumbnail(item.id)
+                } else {
+                    null
+                }
+            }
+        )
     }
 
     val thumbBrush = thumbBrushFor(item)
@@ -170,6 +212,7 @@ fun MemoryItemThumb(
             .background(thumbBrush),
         contentAlignment = Alignment.Center
     ) {
+        val bmp = decodedBitmap
         when {
             highResFile != null -> {
                 AsyncImage(
@@ -179,9 +222,9 @@ fun MemoryItemThumb(
                     modifier = Modifier.fillMaxSize()
                 )
             }
-            decodedBitmap != null -> {
+            bmp != null -> {
                 Image(
-                    bitmap = decodedBitmap.asImageBitmap(),
+                    bitmap = bmp.asImageBitmap(),
                     contentDescription = item.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()

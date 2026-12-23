@@ -37,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,6 +48,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -54,7 +56,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.R
-import com.example.data.ImageHelper
+import com.example.app.appContainer
 import com.example.data.MemoryItem
 import com.example.data.ProjectLens
 import java.io.File
@@ -188,8 +190,30 @@ internal fun FullImageLightboxDialog(
     localHighResFile: File?,
     onDismiss: () -> Unit
 ) {
-    val decoded = remember(item.imageBase64Thumbnail, localHighResFile) {
-        if (localHighResFile == null) ImageHelper.decodeBase64ToBitmap(item.imageBase64Thumbnail) else null
+    val context = LocalContext.current
+    val container = remember(context) { context.appContainer }
+    val initialMem = remember(item.id, item.userId, localHighResFile) {
+        if (localHighResFile == null) container.thumbnailDiskCache.getCachedInMemory(item.userId, item.id) else null
+    }
+    val decoded by produceState(
+        initialValue = initialMem,
+        key1 = item.id,
+        key2 = item.imageBase64Thumbnail,
+        key3 = localHighResFile
+    ) {
+        if (localHighResFile != null) {
+            value = null
+            return@produceState
+        }
+        value = container.thumbnailDiskCache.loadThumbnail(
+            context = context,
+            userId = item.userId,
+            itemId = item.id,
+            inlineBase64 = item.imageBase64Thumbnail,
+            fetchRemoteMedia = {
+                if (item.id.isNotBlank()) container.memoryRepository.fetchItemMediaThumbnail(item.id) else null
+            }
+        )
     }
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
@@ -243,6 +267,7 @@ internal fun FullImageLightboxDialog(
                     translationY = panOffset.y
                 )
 
+            val bmp = decoded
             when {
                 localHighResFile != null -> {
                     AsyncImage(
@@ -252,9 +277,9 @@ internal fun FullImageLightboxDialog(
                         modifier = imageModifier
                     )
                 }
-                decoded != null -> {
+                bmp != null -> {
                     Image(
-                        bitmap = decoded.asImageBitmap(),
+                        bitmap = bmp.asImageBitmap(),
                         contentDescription = item.title,
                         contentScale = ContentScale.Fit,
                         modifier = imageModifier

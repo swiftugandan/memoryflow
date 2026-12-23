@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.ai.SemanticIndexManager
 import com.example.data.HighResImageStore
 import com.example.data.MemoryRepository
+import com.example.data.ThumbnailDiskCache
 import com.example.data.local.PendingDeleteEntity
 import com.example.data.local.SemanticCacheDao
 import com.example.work.EnrichmentScheduler
@@ -31,7 +32,8 @@ internal class PendingDeleteCoordinator(
     private val semanticCacheDao: SemanticCacheDao,
     private val semanticIndexManager: SemanticIndexManager,
     private val scope: CoroutineScope,
-    private val postFeedback: (message: String, isError: Boolean, actionLabel: String?, isUndoDelete: Boolean) -> Unit
+    private val postFeedback: (message: String, isError: Boolean, actionLabel: String?, isUndoDelete: Boolean) -> Unit,
+    private val thumbnailDiskCache: ThumbnailDiskCache = ThumbnailDiskCache()
 ) {
     private val persistedPendingDeletes: StateFlow<List<PendingDeleteEntity>> = semanticCacheDao
         .observePendingDeletes(currentUserId)
@@ -107,6 +109,7 @@ internal class PendingDeleteCoordinator(
             repository.deleteItem(id).onSuccess {
                 semanticIndexManager.onItemDeleted(id)
                 HighResImageStore.deleteImage(appContext, currentUserId, id)
+                thumbnailDiskCache.deleteThumbnail(appContext, currentUserId, id)
                 removePersistedDelete(PendingDeleteEntity.TYPE_ITEM, id)
             }
         }
@@ -166,6 +169,7 @@ internal class PendingDeleteCoordinator(
                     if (res.isSuccess) {
                         semanticIndexManager.onItemDeleted(id)
                         HighResImageStore.deleteImage(appContext, currentUserId, id)
+                        thumbnailDiskCache.deleteThumbnail(appContext, currentUserId, id)
                         removePersistedDelete(PendingDeleteEntity.TYPE_ITEM, id)
                     } else {
                         failures++

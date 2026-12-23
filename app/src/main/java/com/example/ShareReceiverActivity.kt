@@ -343,6 +343,12 @@ class ShareReceiverActivity : ComponentActivity() {
         val itemId = result.getOrNull()
         if (itemId != null) {
             HighResImageStore.saveFromUri(applicationContext, userId, itemId, uri)
+            applicationContext.appContainer.thumbnailDiskCache.putBase64Thumbnail(
+                context = applicationContext,
+                userId = userId,
+                itemId = itemId,
+                base64 = prepared.base64Thumbnail
+            )
             ImageHelper.deleteTempCapture(applicationContext, uri.toString())
             EnrichmentScheduler.enqueueItemEnrichment(
                 context = applicationContext,
@@ -396,6 +402,14 @@ class ShareReceiverActivity : ComponentActivity() {
                     userId = userId,
                     itemId = itemId,
                     bitmap = extracted.pdfPageBitmaps.first()
+                )
+            }
+            if (!extracted.thumbnailBase64.isNullOrBlank()) {
+                applicationContext.appContainer.thumbnailDiskCache.putBase64Thumbnail(
+                    context = applicationContext,
+                    userId = userId,
+                    itemId = itemId,
+                    base64 = extracted.thumbnailBase64
                 )
             }
             extracted.recycleBitmaps()
