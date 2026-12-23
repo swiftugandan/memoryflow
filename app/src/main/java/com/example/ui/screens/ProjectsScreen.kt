@@ -20,16 +20,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Lightbulb
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -39,7 +36,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +51,10 @@ import com.example.data.CoverStyle
 import com.example.data.ProjectLens
 import com.example.data.ProjectStatus
 import com.example.data.UiState
+import com.example.ui.components.DialogPrimaryButton
+import com.example.ui.components.DialogSecondaryButton
+import com.example.ui.components.MemoryFlowDialog
+import com.example.ui.components.MemoryFlowDialogSize
 import com.example.ui.components.ProjectCoverGraphic
 
 @Composable
@@ -349,76 +349,83 @@ private fun CreateProjectDialog(
     var status by remember { mutableStateOf(ProjectStatus.IN_PROGRESS) }
     var coverStyle by remember { mutableStateOf(CoverStyle.STUDIO) }
 
-    AlertDialog(
+    MemoryFlowDialog(
         onDismissRequest = onDismiss,
-        title = { Text("New Project Lens") },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("Project name") },
-                    placeholder = { Text("e.g. Backyard Studio") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("project_title_input")
-                )
-                OutlinedTextField(
-                    value = subtitle,
-                    onValueChange = { subtitle = it },
-                    label = { Text("One-line vision") },
-                    placeholder = { Text("e.g. Turn the garden into a calm studio") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = brainDump,
-                    onValueChange = { brainDump = it },
-                    label = { Text("Rough thoughts (Brain Dump)") },
-                    placeholder = { Text("Write messy ideas—MemoryFlow will bridge relevant past saves...") },
-                    minLines = 3,
-                    maxLines = 5,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("project_brain_dump_input")
-                )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(ProjectStatus.entries) { candidate ->
-                        FilterChip(
-                            selected = status == candidate,
-                            onClick = { status = candidate },
-                            label = { Text(candidate.label) }
-                        )
-                    }
-                }
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(CoverStyle.entries) { style ->
-                        FilterChip(
-                            selected = coverStyle == style,
-                            onClick = { coverStyle = style },
-                            label = { Text(style.label) }
-                        )
-                    }
-                }
-            }
+        title = "New Project Lens",
+        subtitle = "MemoryFlow will bridge relevant past saves into this space.",
+        icon = Icons.Outlined.Folder,
+        size = MemoryFlowDialogSize.FORM,
+        dismissButton = {
+            DialogSecondaryButton(text = "Cancel", onClick = onDismiss)
         },
         confirmButton = {
-            Button(
+            DialogPrimaryButton(
+                text = "Create",
                 onClick = { onCreate(title, subtitle, brainDump, status, coverStyle) },
                 enabled = title.isNotBlank(),
                 modifier = Modifier.testTag("confirm_create_project_button")
-            ) {
-                Text("Create")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
+            )
+        }
+    ) {
+        OutlinedTextField(
+            value = title,
+            onValueChange = { title = it },
+            label = { Text("Project name") },
+            placeholder = { Text("e.g. Backyard Studio") },
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("project_title_input")
+        )
+        OutlinedTextField(
+            value = subtitle,
+            onValueChange = { subtitle = it },
+            label = { Text("One-line vision") },
+            placeholder = { Text("e.g. Turn the garden into a calm studio") },
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = brainDump,
+            onValueChange = { brainDump = it },
+            label = { Text("Rough thoughts (Brain Dump)") },
+            placeholder = { Text("Write messy ideas—MemoryFlow will bridge relevant past saves...") },
+            minLines = 3,
+            maxLines = 5,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("project_brain_dump_input")
+        )
+        Text(
+            text = "Stage",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(ProjectStatus.entries) { candidate ->
+                FilterChip(
+                    selected = status == candidate,
+                    onClick = { status = candidate },
+                    label = { Text(candidate.label) }
+                )
             }
         }
-    )
+        Text(
+            text = "Cover atmosphere",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(CoverStyle.entries) { style ->
+                FilterChip(
+                    selected = coverStyle == style,
+                    onClick = { coverStyle = style },
+                    label = { Text(style.label) }
+                )
+            }
+        }
+    }
 }

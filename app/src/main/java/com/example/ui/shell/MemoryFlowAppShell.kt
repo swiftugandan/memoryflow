@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,7 +28,6 @@ import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -109,8 +107,13 @@ fun MemoryFlowAuthenticatedShell(
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
-    val showTopLevelNav = TOP_LEVEL_TABS.any { tab ->
-        currentDestination?.hasRoute(tab.routeClass) == true
+    var lastTopLevelTabKey by rememberSaveable { mutableStateOf("home") }
+    val selectedTabClass = resolveSelectedTabClass(
+        currentDestination = currentDestination,
+        fallbackTabClass = tabClassForKey(lastTopLevelTabKey)
+    )
+    LaunchedEffect(selectedTabClass) {
+        lastTopLevelTabKey = tabKeyForClass(selectedTabClass)
     }
 
     var showCaptureSheet by remember { mutableStateOf(false) }
@@ -128,10 +131,13 @@ fun MemoryFlowAuthenticatedShell(
     }
 
     fun navigateTopLevel(route: Any) {
-        navController.navigate(route) {
-            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-            launchSingleTop = true
-            restoreState = true
+        val poppedToExisting = navController.popBackStack(route, inclusive = false)
+        if (!poppedToExisting) {
+            navController.navigate(route) {
+                popUpTo(navController.graph.findStartDestination().id) { saveState = false }
+                launchSingleTop = true
+                restoreState = false
+            }
         }
     }
 
@@ -193,25 +199,21 @@ fun MemoryFlowAuthenticatedShell(
         val useNavRail = maxWidth >= 600.dp
 
         Row(modifier = Modifier.fillMaxSize()) {
-            if (useNavRail && showTopLevelNav) {
+            if (useNavRail) {
                 MemoryFlowNavigationRail(
-                    currentDestination = currentDestination,
+                    selectedTabClass = selectedTabClass,
                     onSelectRoute = ::navigateTopLevel
                 )
             }
 
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
-                contentWindowInsets = if (showTopLevelNav) {
-                    ScaffoldDefaults.contentWindowInsets
-                } else {
-                    WindowInsets(0, 0, 0, 0)
-                },
+                contentWindowInsets = ScaffoldDefaults.contentWindowInsets,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 bottomBar = {
-                    if (!useNavRail && showTopLevelNav) {
+                    if (!useNavRail) {
                         MemoryFlowNavigationBar(
-                            currentDestination = currentDestination,
+                            selectedTabClass = selectedTabClass,
                             onSelectRoute = ::navigateTopLevel
                         )
                     }

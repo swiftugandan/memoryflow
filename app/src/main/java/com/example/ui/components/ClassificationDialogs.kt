@@ -10,30 +10,24 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -84,15 +78,13 @@ fun ClassificationReviewSheet(
     val projectsById = remember(allProjects) { allProjects.associateBy { it.id } }
     var editingItem by remember { mutableStateOf<MemoryItem?>(null) }
 
-    ModalBottomSheet(
+    MemoryFlowModalSheet(
         onDismissRequest = onClose,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface
+        sheetState = sheetState
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
         ) {
             Row(
@@ -142,7 +134,9 @@ fun ClassificationReviewSheet(
                 LazyColumn(
                     contentPadding = PaddingValues(bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.heightIn(max = 520.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
                 ) {
                     items(reviewItems, key = { it.id }) { item ->
                         val cat = item.categoryId?.let { categoriesById[it] }
@@ -349,132 +343,20 @@ fun EditClassificationDialog(
     var selectedIntent by remember(item.id) { mutableStateOf(item.intentEnum()) }
     var selectedProjectId by remember(item.id) { mutableStateOf(item.suggestedProjectId) }
 
-    AlertDialog(
+    MemoryFlowDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.classification_edit_title)) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    text = stringResource(R.string.classification_cluster_label),
-                    style = MaterialTheme.typography.labelLarge
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    smartCategories.forEach { cat ->
-                        val selected = !createNewCluster && selectedCategoryId == cat.id
-                        FilterChip(
-                            selected = selected,
-                            onClick = {
-                                createNewCluster = false
-                                selectedCategoryId = if (selected) null else cat.id
-                            },
-                            label = { Text(cat.name) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = clusterIconFor(cat.iconKeyEnum()),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        )
-                    }
-                    FilterChip(
-                        selected = createNewCluster,
-                        onClick = {
-                            createNewCluster = !createNewCluster
-                            if (createNewCluster) selectedCategoryId = null
-                        },
-                        label = { Text(stringResource(R.string.action_new_cluster)) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.Add,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    )
-                }
-
-                if (createNewCluster) {
-                    OutlinedTextField(
-                        value = newClusterName,
-                        onValueChange = { newClusterName = it },
-                        label = { Text(stringResource(R.string.label_new_cluster_name)) },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("edit_classification_new_cluster_input")
-                    )
-                }
-
-                HorizontalDivider()
-
-                Text(
-                    text = stringResource(R.string.classification_intent_label),
-                    style = MaterialTheme.typography.labelLarge
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    MemoryIntent.entries.forEach { intent ->
-                        FilterChip(
-                            selected = selectedIntent == intent,
-                            onClick = {
-                                selectedIntent = if (selectedIntent == intent) null else intent
-                            },
-                            label = { Text(intent.label) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = intentIconFor(intent),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        )
-                    }
-                }
-
-                if (allProjects.isNotEmpty()) {
-                    HorizontalDivider()
-                    Text(
-                        text = stringResource(R.string.classification_project_label),
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        allProjects.forEach { proj ->
-                            val isSelected = selectedProjectId == proj.id
-                            FilterChip(
-                                selected = isSelected,
-                                onClick = {
-                                    selectedProjectId = if (isSelected) null else proj.id
-                                },
-                                label = { Text(proj.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Folder,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            )
-                        }
-                    }
-                }
-            }
+        title = stringResource(R.string.classification_edit_title),
+        icon = Icons.Outlined.Category,
+        size = MemoryFlowDialogSize.FORM,
+        dismissButton = {
+            DialogSecondaryButton(
+                text = stringResource(R.string.action_cancel),
+                onClick = onDismiss
+            )
         },
         confirmButton = {
-            Button(
+            DialogPrimaryButton(
+                text = stringResource(R.string.action_save),
                 onClick = {
                     val chosenCat = if (createNewCluster) null else smartCategories.firstOrNull { it.id == selectedCategoryId }
                     val chosenNewName = if (createNewCluster) newClusterName.trim().takeIf { it.isNotEmpty() } else null
@@ -482,14 +364,121 @@ fun EditClassificationDialog(
                     onSave(chosenCat, chosenNewName, selectedIntent, chosenProj)
                 },
                 modifier = Modifier.testTag("edit_classification_save_button")
-            ) {
-                Text(stringResource(R.string.action_save))
+            )
+        }
+    ) {
+        Text(
+            text = stringResource(R.string.classification_cluster_label),
+            style = MaterialTheme.typography.labelLarge
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            smartCategories.forEach { cat ->
+                val selected = !createNewCluster && selectedCategoryId == cat.id
+                FilterChip(
+                    selected = selected,
+                    onClick = {
+                        createNewCluster = false
+                        selectedCategoryId = if (selected) null else cat.id
+                    },
+                    label = { Text(cat.name) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = clusterIconFor(cat.iconKeyEnum()),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                )
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel))
+            FilterChip(
+                selected = createNewCluster,
+                onClick = {
+                    createNewCluster = !createNewCluster
+                    if (createNewCluster) selectedCategoryId = null
+                },
+                label = { Text(stringResource(R.string.action_new_cluster)) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            )
+        }
+
+        if (createNewCluster) {
+            OutlinedTextField(
+                value = newClusterName,
+                onValueChange = { newClusterName = it },
+                label = { Text(stringResource(R.string.label_new_cluster_name)) },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("edit_classification_new_cluster_input")
+            )
+        }
+
+        HorizontalDivider()
+
+        Text(
+            text = stringResource(R.string.classification_intent_label),
+            style = MaterialTheme.typography.labelLarge
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            MemoryIntent.entries.forEach { intent ->
+                FilterChip(
+                    selected = selectedIntent == intent,
+                    onClick = {
+                        selectedIntent = if (selectedIntent == intent) null else intent
+                    },
+                    label = { Text(intent.label) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = intentIconFor(intent),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                )
             }
         }
-    )
+
+        if (allProjects.isNotEmpty()) {
+            HorizontalDivider()
+            Text(
+                text = stringResource(R.string.classification_project_label),
+                style = MaterialTheme.typography.labelLarge
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                allProjects.forEach { proj ->
+                    val isSelected = selectedProjectId == proj.id
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = {
+                            selectedProjectId = if (isSelected) null else proj.id
+                        },
+                        label = { Text(proj.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Folder,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    )
+                }
+            }
+        }
+    }
 }

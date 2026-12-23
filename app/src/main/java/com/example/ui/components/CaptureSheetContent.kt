@@ -66,6 +66,7 @@ fun CaptureSheetContent(
     initialImageUri: Uri? = null,
     initialImageUris: List<Uri> = emptyList(),
     isSaving: Boolean = false,
+    embeddedInModalSheet: Boolean = false,
     onDismiss: () -> Unit,
     onSaveLinkOrText: (mode: CaptureType, rawInput: String, whisper: String) -> Unit,
     onSaveImage: (imageUri: Uri, whisper: String, sourceLabel: String) -> Unit,
@@ -254,19 +255,12 @@ fun CaptureSheetContent(
         }
     }
 
-    Surface(
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 4.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .imePadding()
-    ) {
+    val sheetBody: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
+                .let { if (embeddedInModalSheet) it else it.navigationBarsPadding() }
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -416,6 +410,21 @@ fun CaptureSheetContent(
                     }
                 }
             )
+        }
+    }
+
+    if (embeddedInModalSheet) {
+        sheetBody()
+    } else {
+        Surface(
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 4.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+        ) {
+            sheetBody()
         }
     }
 }

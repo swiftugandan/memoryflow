@@ -18,12 +18,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Send
@@ -32,9 +30,6 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -64,6 +59,10 @@ import com.example.R
 import com.example.data.CoverStyle
 import com.example.data.MemoryItem
 import com.example.data.ProjectLens
+import com.example.ui.components.DialogPrimaryButton
+import com.example.ui.components.DialogSecondaryButton
+import com.example.ui.components.MemoryFlowDialog
+import com.example.ui.components.MemoryFlowDialogSize
 import com.example.ui.components.MemoryItemThumb
 import com.example.ui.components.ProjectCoverGraphic
 import com.example.ui.components.formatRelativeEra
@@ -382,54 +381,56 @@ internal fun ProjectEditMetaDialog(
     var editSubtitle by remember(project.id, project.subtitle) { mutableStateOf(project.subtitle) }
     var editCover by remember(project.id, project.coverStyle) { mutableStateOf(project.coverStyleEnum()) }
 
-    AlertDialog(
+    MemoryFlowDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Edit Project Details") },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedTextField(
-                    value = editTitle,
-                    onValueChange = { editTitle = it },
-                    label = { Text("Project name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = editSubtitle,
-                    onValueChange = { editSubtitle = it },
-                    label = { Text("One-line vision") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(CoverStyle.entries) { style ->
-                        FilterChip(
-                            selected = editCover == style,
-                            onClick = { editCover = style },
-                            label = { Text(style.label) }
-                        )
-                    }
-                }
-            }
+        title = "Edit Project Details",
+        icon = Icons.Outlined.Edit,
+        size = MemoryFlowDialogSize.FORM,
+        dismissButton = {
+            DialogSecondaryButton(text = "Cancel", onClick = onDismiss)
         },
         confirmButton = {
-            Button(
+            DialogPrimaryButton(
+                text = "Save",
                 onClick = {
                     onDismiss()
                     onSave(editTitle, editSubtitle, editCover)
                 },
                 enabled = editTitle.isNotBlank()
-            ) {
-                Text("Save")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            )
         }
-    )
+    ) {
+        OutlinedTextField(
+            value = editTitle,
+            onValueChange = { editTitle = it },
+            label = { Text("Project name") },
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = editSubtitle,
+            onValueChange = { editSubtitle = it },
+            label = { Text("One-line vision") },
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+        Text(
+            text = "Cover atmosphere",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(CoverStyle.entries) { style ->
+                FilterChip(
+                    selected = editCover == style,
+                    onClick = { editCover = style },
+                    label = { Text(style.label) }
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -438,28 +439,30 @@ internal fun ProjectDeleteConfirmDialog(
     onDismiss: () -> Unit,
     onConfirmDelete: () -> Unit
 ) {
-    AlertDialog(
+    MemoryFlowDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Delete project lens?") },
-        text = {
-            Text("This permanently deletes \"$projectTitle\". Your saved memories remain safe in your archive.")
+        title = "Delete project lens?",
+        icon = Icons.Outlined.DeleteOutline,
+        isDestructiveIcon = true,
+        size = MemoryFlowDialogSize.COMPACT,
+        dismissButton = {
+            DialogSecondaryButton(text = "Cancel", onClick = onDismiss)
         },
         confirmButton = {
-            Button(
+            DialogPrimaryButton(
+                text = "Delete",
                 onClick = {
                     onDismiss()
                     onConfirmDelete()
                 },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.error,
-                    contentColor = MaterialTheme.colorScheme.onError
-                )
-            ) {
-                Text("Delete")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+                isDestructive = true
+            )
         }
-    )
+    ) {
+        Text(
+            text = "This permanently deletes \"$projectTitle\". Your saved memories remain safe in your archive.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
 }

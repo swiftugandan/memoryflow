@@ -15,15 +15,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import com.example.ui.theme.LocalMemoryFlowColors
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -130,77 +129,71 @@ fun SemanticIndexOverviewDialog(
         SemanticIndexStage.IDLE -> "Preparing your on-device semantic corpus index."
     }
 
-    AlertDialog(
+    val extColors = LocalMemoryFlowColors.current
+    MemoryFlowDialog(
         onDismissRequest = onDismiss,
-        icon = {
-            Icon(
-                imageVector = Icons.Outlined.Hub,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary
-            )
-        },
-        title = { Text("Semantic Corpus Index") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = stageSummary,
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                Text(
-                    text = "Corpus size: $total memories\nIndexed vectors: ${status.indexedCount} / $total",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (status.topThemes.isNotEmpty()) {
-                    Text(
-                        text = "World Map Top Themes",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        status.topThemes.take(8).forEach { theme ->
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = MaterialTheme.colorScheme.tertiaryContainer
-                            ) {
-                                Text(
-                                    text = theme,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-                if (!status.errorMessage.isNullOrBlank()) {
-                    Text(
-                        text = status.errorMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-            }
+        title = "Semantic Corpus Index",
+        icon = Icons.Outlined.Hub,
+        size = MemoryFlowDialogSize.FORM,
+        dismissButton = {
+            DialogSecondaryButton(text = "Close", onClick = onDismiss)
         },
         confirmButton = {
-            Button(
+            DialogPrimaryButton(
+                text = if (status.stage == SemanticIndexStage.DEGRADED_LEXICAL) "Retry Download" else "Re-index",
                 onClick = onReindex,
+                leadingIcon = Icons.Outlined.Refresh,
                 modifier = Modifier.testTag("chat_semantic_reindex_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Refresh,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(if (status.stage == SemanticIndexStage.DEGRADED_LEXICAL) "Retry Download" else "Re-index")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
+            )
         }
-    )
+    ) {
+        Text(
+            text = stageSummary,
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = extColors.softSurface,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = "Corpus size: $total memories\nIndexed vectors: ${status.indexedCount} / $total",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(14.dp)
+            )
+        }
+        if (status.topThemes.isNotEmpty()) {
+            Text(
+                text = "World Map Top Themes",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                status.topThemes.take(8).forEach { theme ->
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer
+                    ) {
+                        Text(
+                            text = theme,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+        }
+        if (!status.errorMessage.isNullOrBlank()) {
+            Text(
+                text = status.errorMessage,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+    }
 }

@@ -10,16 +10,13 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -36,6 +33,9 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.ProjectLens
 import com.example.data.SmartCategory
+import com.example.ui.components.DialogSecondaryButton
+import com.example.ui.components.MemoryFlowDialog
+import com.example.ui.components.MemoryFlowDialogSize
 import com.example.ui.components.clusterIconFor
 
 @Composable
@@ -165,50 +165,56 @@ internal fun BulkProjectPickerDialog(
     onSelectProject: (ProjectLens) -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
+    MemoryFlowDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Pin $selectedCount memories to Project") },
-        text = {
-            if (allProjects.isEmpty()) {
-                Text("Create a project in the Projects tab first, then pin memories directly to it.")
-            } else {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    allProjects.forEach { project ->
-                        Surface(
-                            onClick = { onSelectProject(project) },
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.fillMaxWidth()
+        title = "Pin $selectedCount memories",
+        subtitle = "Choose a Project Lens",
+        icon = Icons.Outlined.Folder,
+        size = MemoryFlowDialogSize.FORM,
+        confirmButton = {
+            DialogSecondaryButton(
+                text = stringResource(R.string.action_close),
+                onClick = onDismiss
+            )
+        }
+    ) {
+        if (allProjects.isEmpty()) {
+            Text(
+                text = "Create a project in the Projects tab first, then pin memories directly to it.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                allProjects.forEach { project ->
+                    Surface(
+                        onClick = { onSelectProject(project) },
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = project.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    text = "Pin",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
+                            Text(
+                                text = project.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "Pin",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_close))
-            }
         }
-    )
+    }
 }
 
 @Composable
@@ -218,53 +224,53 @@ internal fun BulkClusterPickerDialog(
     onSelectCategory: (SmartCategory) -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
+    MemoryFlowDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Move $selectedCount memories to Cluster") },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                orderedCategories.forEach { category ->
-                    Surface(
-                        onClick = { onSelectCategory(category) },
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
+        title = "Move $selectedCount memories",
+        subtitle = "Choose a Smart Cluster",
+        icon = Icons.Outlined.Category,
+        size = MemoryFlowDialogSize.FORM,
+        confirmButton = {
+            DialogSecondaryButton(
+                text = stringResource(R.string.action_close),
+                onClick = onDismiss
+            )
+        }
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            orderedCategories.forEach { category ->
+                Surface(
+                    onClick = { onSelectCategory(category) },
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = clusterIconFor(category.iconKeyEnum()),
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = category.name,
-                                style = MaterialTheme.typography.titleSmall,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = "Move",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
+                        Icon(
+                            imageVector = clusterIconFor(category.iconKeyEnum()),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = category.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "Move",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_close))
-            }
         }
-    )
+    }
 }

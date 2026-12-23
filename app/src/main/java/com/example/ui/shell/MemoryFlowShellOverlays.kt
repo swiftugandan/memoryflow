@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -23,19 +24,18 @@ import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.MoreHoriz
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -60,9 +60,16 @@ import com.example.app.appContainer
 import com.example.data.CaptureType
 import com.example.ui.MemoryFlowViewModel
 import com.example.ui.components.CaptureSheetContent
+import com.example.ui.components.DialogPrimaryButton
+import com.example.ui.components.DialogSecondaryButton
+import com.example.ui.components.MemoryFlowDialog
+import com.example.ui.components.MemoryFlowDialogSize
+import com.example.ui.components.MemoryFlowModalSheet
+import com.example.ui.navigation.ArchiveRoute
 import com.example.ui.navigation.DiscoverRoute
 import com.example.ui.navigation.HomeRoute
 import com.example.ui.navigation.MoreRoute
+import com.example.ui.navigation.ProjectDetailRoute
 import com.example.ui.navigation.ProjectsRoute
 import com.google.firebase.auth.FirebaseUser
 import java.io.File
@@ -86,58 +93,102 @@ internal val TOP_LEVEL_TABS = listOf(
     TopLevelTab(MoreRoute, MoreRoute::class, R.string.nav_more, Icons.Filled.MoreHoriz, Icons.Outlined.MoreHoriz, "nav_tab_more")
 )
 
+internal fun tabKeyForClass(routeClass: KClass<*>): String = when (routeClass) {
+    ProjectsRoute::class -> "projects"
+    DiscoverRoute::class -> "discover"
+    MoreRoute::class -> "more"
+    else -> "home"
+}
+
+internal fun tabClassForKey(key: String): KClass<*> = when (key) {
+    "projects" -> ProjectsRoute::class
+    "discover" -> DiscoverRoute::class
+    "more" -> MoreRoute::class
+    else -> HomeRoute::class
+}
+
+/**
+ * Resolves which top-level tab should stay highlighted on any destination, including nested
+ * detail/chat/archive routes, so users always retain spatial context in the persistent main menu.
+ */
+internal fun resolveSelectedTabClass(
+    currentDestination: NavDestination?,
+    fallbackTabClass: KClass<*>
+): KClass<*> = when {
+    currentDestination == null -> fallbackTabClass
+    currentDestination.hasRoute<HomeRoute>() -> HomeRoute::class
+    currentDestination.hasRoute<ProjectsRoute>() -> ProjectsRoute::class
+    currentDestination.hasRoute<DiscoverRoute>() -> DiscoverRoute::class
+    currentDestination.hasRoute<MoreRoute>() -> MoreRoute::class
+    currentDestination.hasRoute<ProjectDetailRoute>() -> ProjectsRoute::class
+    currentDestination.hasRoute<ArchiveRoute>() -> HomeRoute::class
+    else -> fallbackTabClass
+}
+
 @Composable
 internal fun MemoryFlowNavigationRail(
-    currentDestination: NavDestination?,
+    selectedTabClass: KClass<*>,
     onSelectRoute: (Any) -> Unit
 ) {
-    NavigationRail(
-        containerColor = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.fillMaxHeight()
-    ) {
-        TOP_LEVEL_TABS.forEach { tab ->
-            val selected = currentDestination?.hasRoute(tab.routeClass) == true
-            val tabLabel = stringResource(tab.labelRes)
-            NavigationRailItem(
-                selected = selected,
-                onClick = { onSelectRoute(tab.route) },
-                icon = {
-                    Icon(
-                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                        contentDescription = tabLabel
-                    )
-                },
-                label = { Text(tabLabel) },
-                modifier = Modifier.testTag(tab.testTag)
-            )
+    Row(modifier = Modifier.fillMaxHeight()) {
+        NavigationRail(
+            containerColor = MaterialTheme.colorScheme.surface,
+            modifier = Modifier
+                .fillMaxHeight()
+                .testTag("memoryflow_nav_rail")
+        ) {
+            TOP_LEVEL_TABS.forEach { tab ->
+                val selected = selectedTabClass == tab.routeClass
+                val tabLabel = stringResource(tab.labelRes)
+                NavigationRailItem(
+                    selected = selected,
+                    onClick = { onSelectRoute(tab.route) },
+                    icon = {
+                        Icon(
+                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                            contentDescription = tabLabel
+                        )
+                    },
+                    label = { Text(tabLabel) },
+                    modifier = Modifier.testTag(tab.testTag)
+                )
+            }
         }
+        VerticalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
     }
 }
 
 @Composable
 internal fun MemoryFlowNavigationBar(
-    currentDestination: NavDestination?,
+    selectedTabClass: KClass<*>,
     onSelectRoute: (Any) -> Unit
 ) {
-    NavigationBar(
-        containerColor = MaterialTheme.colorScheme.surface,
-        tonalElevation = 2.dp
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("memoryflow_bottom_nav_bar")
     ) {
-        TOP_LEVEL_TABS.forEach { tab ->
-            val selected = currentDestination?.hasRoute(tab.routeClass) == true
-            val tabLabel = stringResource(tab.labelRes)
-            NavigationBarItem(
-                selected = selected,
-                onClick = { onSelectRoute(tab.route) },
-                icon = {
-                    Icon(
-                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                        contentDescription = tabLabel
-                    )
-                },
-                label = { Text(tabLabel) },
-                modifier = Modifier.testTag(tab.testTag)
-            )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+        NavigationBar(
+            containerColor = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp
+        ) {
+            TOP_LEVEL_TABS.forEach { tab ->
+                val selected = selectedTabClass == tab.routeClass
+                val tabLabel = stringResource(tab.labelRes)
+                NavigationBarItem(
+                    selected = selected,
+                    onClick = { onSelectRoute(tab.route) },
+                    icon = {
+                        Icon(
+                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                            contentDescription = tabLabel
+                        )
+                    },
+                    label = { Text(tabLabel) },
+                    modifier = Modifier.testTag(tab.testTag)
+                )
+            }
         }
     }
 }
@@ -191,15 +242,15 @@ internal fun MemoryFlowCaptureModalSheet(
     onSaveDocument: (docUri: Uri, whisper: String) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
+    MemoryFlowModalSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        dragHandle = null,
-        containerColor = MaterialTheme.colorScheme.surface
+        showDragHandle = false
     ) {
         CaptureSheetContent(
             initialMode = CaptureType.URL,
             isSaving = isCapturing,
+            embeddedInModalSheet = true,
             onDismiss = onDismiss,
             onSaveLinkOrText = onSaveLinkOrText,
             onSaveImage = onSaveImage,
@@ -215,21 +266,32 @@ internal fun ReauthDeleteAccountDialog(
     onConfirmReauth: () -> Unit,
     onCloseAndSignOut: () -> Unit
 ) {
-    AlertDialog(
+    MemoryFlowDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.settings_reauth_title)) },
-        text = { Text(stringResource(R.string.settings_reauth_body)) },
-        confirmButton = {
-            Button(onClick = onConfirmReauth) {
-                Text(stringResource(R.string.action_reauth_and_delete))
-            }
-        },
+        title = stringResource(R.string.settings_reauth_title),
+        icon = Icons.Outlined.Shield,
+        isDestructiveIcon = true,
+        size = MemoryFlowDialogSize.COMPACT,
         dismissButton = {
-            TextButton(onClick = onCloseAndSignOut) {
-                Text(stringResource(R.string.action_close))
-            }
+            DialogSecondaryButton(
+                text = stringResource(R.string.action_close),
+                onClick = onCloseAndSignOut
+            )
+        },
+        confirmButton = {
+            DialogPrimaryButton(
+                text = stringResource(R.string.action_reauth_and_delete),
+                onClick = onConfirmReauth,
+                isDestructive = true
+            )
         }
-    )
+    ) {
+        Text(
+            text = stringResource(R.string.settings_reauth_body),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
 }
 
 @Composable

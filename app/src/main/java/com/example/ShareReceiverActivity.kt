@@ -20,11 +20,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Mic
@@ -114,6 +119,7 @@ class ShareReceiverActivity : ComponentActivity() {
                 ) {
                     Box(
                         modifier = Modifier
+                            .widthIn(max = 600.dp)
                             .fillMaxWidth()
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
@@ -550,11 +556,13 @@ private fun SharedFileQuickCaptureSheet(
         color = MaterialTheme.colorScheme.surface,
         modifier = Modifier
             .fillMaxWidth()
+            .imePadding()
             .testTag("shared_file_capture_sheet")
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -618,7 +626,7 @@ private fun SharedFileQuickCaptureSheet(
                     enabled = !isSaving,
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("shared_file_cancel_button")
                 ) {
                     Text(stringResource(R.string.action_close))
@@ -629,7 +637,7 @@ private fun SharedFileQuickCaptureSheet(
                     shape = RoundedCornerShape(24.dp),
                     modifier = Modifier
                         .weight(1.4f)
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("shared_file_save_button")
                 ) {
                     if (isSaving) {
@@ -657,11 +665,14 @@ private fun ShareSignInPrompt(onCancel: () -> Unit) {
     Surface(
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .imePadding()
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -697,7 +708,9 @@ private fun ShareSignInPrompt(onCancel: () -> Unit) {
                     )
                 },
                 shape = RoundedCornerShape(24.dp),
-                modifier = Modifier.fillMaxWidth().height(50.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 50.dp)
             ) {
                 Text("Sign in with Google")
             }
