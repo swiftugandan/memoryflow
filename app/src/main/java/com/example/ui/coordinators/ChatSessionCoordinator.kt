@@ -141,6 +141,7 @@ class ChatSessionCoordinator(
     private var activeChatJob: Job? = null
     private var lastFailedChatPrompt: String? = null
     private var lastFailedThreadId: String? = null
+    private var lastFailedSeedItemIds: List<String> = emptyList()
 
     fun startNewChatThread() {
         stopChatGeneration(savePartial = false)
@@ -148,6 +149,7 @@ class ChatSessionCoordinator(
         _chatStreamingState.value = ChatStreamingState()
         lastFailedChatPrompt = null
         lastFailedThreadId = null
+        lastFailedSeedItemIds = emptyList()
     }
 
     fun selectChatThread(threadId: String) {
@@ -157,6 +159,7 @@ class ChatSessionCoordinator(
         _chatStreamingState.value = ChatStreamingState()
         lastFailedChatPrompt = null
         lastFailedThreadId = null
+        lastFailedSeedItemIds = emptyList()
     }
 
     fun askWorldAboutProject(project: ProjectLens) {
@@ -178,7 +181,24 @@ class ChatSessionCoordinator(
             }
             append(" Search my archive for hidden bridges, blind spots, and concrete next steps for this project.")
         }
-        askWorld(prompt)
+        val projectSeedIds = (project.pinnedItemIds + project.matchedItemIds).distinct().take(5)
+        askWorld(prompt, seedItemIds = projectSeedIds)
+    }
+
+    fun askWorldWithSeed(
+        prompt: String,
+        seedItemIds: List<String> = emptyList(),
+        threadTitle: String? = null
+    ) {
+        startNewChatThread()
+        val tid = _activeThreadId.value
+        val cleanedTitle = threadTitle?.trim()?.takeIf { it.isNotEmpty() }?.take(80)
+        if (cleanedTitle != null) {
+            scope.launch {
+                runCatching { repository.upsertChatThreadMeta(tid, cleanedTitle, pinned = false) }
+            }
+        }
+        askWorld(question = prompt, saveUserMessage = true, seedItemIds = seedItemIds)
     }
 
     fun updateChatThreadMeta(threadId: String, customTitle: String?, pinned: Boolean) {
@@ -191,7 +211,8 @@ class ChatSessionCoordinator(
     fun askWorld(
         question: String,
         saveUserMessage: Boolean = true,
-        attachedBitmap: Bitmap? = null
+        attachedBitmap: Bitmap? = null,
+        seedItemIds: List<String> = emptyList()
     ) {
         val rawTrimmed = question.trim()
         if ((rawTrimmed.isEmpty() && attachedBitmap == null) || _chatStreamingState.value.isStreaming) {
@@ -217,6 +238,7 @@ class ChatSessionCoordinator(
             )
             lastFailedChatPrompt = null
             lastFailedThreadId = null
+            lastFailedSeedItemIds = emptyList()
 
             if (itemsState.value is UiState.Loading) {
                 withTimeoutOrNull(4_000L) {
@@ -244,6 +266,7 @@ class ChatSessionCoordinator(
                     if (attachedBitmap != null) runCatching { attachedBitmap.recycle() }
                     lastFailedChatPrompt = effectiveQuestion
                     lastFailedThreadId = targetThreadId
+                    lastFailedSeedItemIds = seedItemIds
                     _chatStreamingState.value = ChatStreamingState(
                         isStreaming = false,
                         threadId = targetThreadId,
@@ -264,12 +287,16 @@ class ChatSessionCoordinator(
                     threadHistory = threadHistory,
                     itemVectors = vectorsSnapshot(),
                     embedQuery = embedQuery,
-                    attachedBitmap = attachedBitmap
+                    attachedBitmap = attachedBitmap,
+                    seedItemIds = seedItemIds
                 ).collect { event ->
                     when (event) {
                         is WorldChatEvent.GroundedContext -> {
                             _chatStreamingState.update {
-                                it.copy(groundedCount = event.candidateCount)
+                                it.copy(
+                                    groundedCount = event.candidateCount,
+                                    totalArchiveCount = event.totalArchiveCount
+                                )
                             }
                         }
 
@@ -333,6 +360,7 @@ class ChatSessionCoordinator(
                 Log.e(CHAT_COORD_TAG, "Talk to Your World synthesis timed out", err)
                 lastFailedChatPrompt = effectiveQuestion
                 lastFailedThreadId = targetThreadId
+                lastFailedSeedItemIds = seedItemIds
                 _chatStreamingState.value = ChatStreamingState(
                     isStreaming = false,
                     threadId = targetThreadId,
@@ -345,6 +373,7 @@ class ChatSessionCoordinator(
                 Log.e(CHAT_COORD_TAG, "Talk to Your World synthesis failed", err)
                 lastFailedChatPrompt = effectiveQuestion
                 lastFailedThreadId = targetThreadId
+                lastFailedSeedItemIds = seedItemIds
                 _chatStreamingState.value = ChatStreamingState(
                     isStreaming = false,
                     threadId = targetThreadId,
@@ -396,18 +425,20 @@ class ChatSessionCoordinator(
     fun retryLastChatPrompt() {
         val prompt = lastFailedChatPrompt ?: return
         val tid = lastFailedThreadId ?: _activeThreadId.value
+        val seeds = lastFailedSeedItemIds
         _activeThreadId.value = tid
         val threadMsgs = currentChat().filter { it.normalizedThreadId() == tid }
         val alreadyPersisted = threadMsgs.lastOrNull()?.let {
             it.role == "user" && it.text.trim().equals(prompt.trim(), ignoreCase = true)
         } == true
-        askWorld(prompt, saveUserMessage = !alreadyPersisted)
+        askWorld(prompt, saveUserMessage = !alreadyPersisted, seedItemIds = seeds)
     }
 
     fun dismissChatError() {
         _chatStreamingState.update { it.copy(errorMessage = null, canRetry = false) }
         lastFailedChatPrompt = null
         lastFailedThreadId = null
+        lastFailedSeedItemIds = emptyList()
     }
 
     fun clearActiveChatThread() {
@@ -416,6 +447,7 @@ class ChatSessionCoordinator(
         scope.launch {
             lastFailedChatPrompt = null
             lastFailedThreadId = null
+            lastFailedSeedItemIds = emptyList()
             repository.clearChatThread(tid)
                 .onSuccess {
                     repository.deleteChatThreadMeta(tid)

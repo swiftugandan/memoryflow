@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -76,7 +81,9 @@ import com.example.data.ProjectLens
 import com.example.data.ProjectStatus
 import com.example.data.SmartCategory
 import com.example.data.UiState
+import com.example.domain.DailyDotCardModel
 import com.example.ui.components.BrandInfinityEmblem
+import com.example.ui.components.DailyDotCard
 import com.example.ui.components.HorizonBackdrop
 import com.example.ui.components.MemoryItemThumb
 import com.example.ui.components.MicroClassificationPill
@@ -98,6 +105,11 @@ fun HomeScreen(
     enrichingItemIds: Set<String>,
     smartCategories: List<SmartCategory> = emptyList(),
     reviewQueueCount: Int = 0,
+    dailyDot: DailyDotCardModel? = null,
+    hasMoreDailyDots: Boolean = false,
+    onDailyDotPrimaryAction: (DailyDotCardModel) -> Unit = {},
+    onDailyDotSecondaryAction: (DailyDotCardModel) -> Unit = {},
+    onDismissDailyDot: (DailyDotCardModel) -> Unit = {},
     onOpenProjects: () -> Unit,
     onOpenDiscover: () -> Unit,
     onOpenChat: (initialPrompt: String?) -> Unit,
@@ -112,6 +124,7 @@ fun HomeScreen(
     var askQuery by remember { mutableStateOf("") }
 
     val items = (itemsState as? UiState.Success)?.data.orEmpty()
+    val itemsById = remember(items) { items.associateBy { it.id } }
     val projects = (projectsState as? UiState.Success)?.data.orEmpty()
     val categoriesById = remember(smartCategories) { smartCategories.associateBy { it.id } }
     val categoryCounts = remember(items) {
@@ -347,6 +360,27 @@ fun HomeScreen(
                             testTag = "tile_capture_anything",
                             modifier = Modifier.weight(1f),
                             onClick = onOpenCapture
+                        )
+                    }
+                }
+            }
+
+            // Calm rotating Daily Dot insight card (zero extra LLM calls)
+            item(key = "home_daily_dot_slot") {
+                AnimatedVisibility(
+                    visible = dailyDot != null,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    if (dailyDot != null) {
+                        DailyDotCard(
+                            dot = dailyDot,
+                            hasMoreDots = hasMoreDailyDots,
+                            itemsById = itemsById,
+                            onPrimaryAction = onDailyDotPrimaryAction,
+                            onSecondaryAction = onDailyDotSecondaryAction,
+                            onDismiss = onDismissDailyDot,
+                            modifier = Modifier.padding(horizontal = 20.dp)
                         )
                     }
                 }

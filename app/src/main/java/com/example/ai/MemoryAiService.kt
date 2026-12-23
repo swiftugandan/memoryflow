@@ -598,7 +598,8 @@ class MemoryAiService {
     suspend fun generateCollision(
         archive: List<MemoryItem>,
         existingPairKeys: Set<String>,
-        itemVectors: Map<String, FloatArray> = emptyMap()
+        itemVectors: Map<String, FloatArray> = emptyMap(),
+        itemUsageCounts: Map<String, Int> = emptyMap()
     ): CollisionProposal? {
         if (archive.size < 2) return null
 
@@ -616,6 +617,7 @@ class MemoryAiService {
             archive = archive,
             itemVectors = itemVectors,
             existingPairKeys = existingPairKeys,
+            itemUsageCounts = itemUsageCounts,
             maxPoolSize = 20
         )
         val diversePool = selection.pool
@@ -629,6 +631,11 @@ class MemoryAiService {
             } else null
         }
 
+        val recentlyFeaturedRefs = diversePool.mapIndexedNotNull { idx, item ->
+            val uses = itemUsageCounts[item.id] ?: 0
+            if (uses > 0) "Ref ${idx + 1} (used ${uses}x)" else null
+        }
+
         val goldilocksHints = selection.goldilocksPairs.mapNotNull { pair ->
             val rA = refById[pair.itemA.id]
             val rB = refById[pair.itemB.id]
@@ -638,9 +645,12 @@ class MemoryAiService {
         }
 
         val prompt = buildString {
-            appendLine("Select TWO genuinely contrasting memories from DIFFERENT domains or DIFFERENT eras below and collide them into one concrete, surprising, buildable concept.")
+            appendLine("Select TWO genuinely contrasting memories from DIFFERENT domains, Smart Clusters, or eras below and collide them into one concrete, surprising, buildable concept.")
             if (goldilocksHints.isNotEmpty()) {
-                appendLine("High-potential cross-domain semantic bridge pairs discovered in the archive (strong candidates to consider): ${goldilocksHints.joinToString("; ")}")
+                appendLine("High-potential fresh cross-domain pairs discovered in the archive (pick whichever sparks the freshest surprise—do not always pick the first one): ${goldilocksHints.joinToString("; ")}")
+            }
+            if (recentlyFeaturedRefs.isNotEmpty()) {
+                appendLine("Prefer fresh unfeatured memories over these already-featured ones whenever possible: ${recentlyFeaturedRefs.take(12).joinToString(", ")}")
             }
             if (avoidedRefPairs.isNotEmpty()) {
                 appendLine("Do NOT reuse these already-generated pairs: ${avoidedRefPairs.take(15).joinToString()}")
@@ -653,7 +663,8 @@ class MemoryAiService {
             systemPrompt = """
                 You are MemoryFlow's Weekly Collision Engine—a lateral-thinking studio partner.
                 Quality rules:
-                - NEVER pair two items that are already obviously about the same topic. Maximize conceptual distance between Item A and Item B while finding a real structural, aesthetic, or behavioral bridge.
+                - NEVER pair two items that are already obviously about the same topic or Smart Cluster. Maximize conceptual distance between Item A and Item B while finding a real structural, aesthetic, or behavioral bridge.
+                - Strongly favor memories that have NOT been featured in previous collisions so every Discover card feels fresh and surprising.
                 - Propose a concrete, vivid concept (what it would look like, feel like, or do) grounded in specific nuggets or whispers from BOTH items—never write abstract platitudes like "Combine these two ideas for innovation."
                 - In headline and synthesis, refer to items ONLY by their human-readable titles—never include [Ref N], bracketed numbers, or raw IDs.
             """.trimIndent(),
@@ -667,9 +678,36 @@ class MemoryAiService {
         val itemsById = diversePool.associateBy { it.id }
         var aId = CitationFormatter.resolveRefToItemId(json.opt("refA"), diversePool)
         var bId = CitationFormatter.resolveRefToItemId(json.opt("refB"), diversePool)
-        if (aId == null || bId == null || aId == bId) {
-            aId = diversePool.first().id
-            bId = diversePool.last().id
+        val chosenPairKey = if (aId != null && bId != null && aId != bId) {
+            if (aId < bId) "$aId:$bId" else "$bId:$aId"
+        } else {
+            null
+        }
+        if (aId == null || bId == null || aId == bId || chosenPairKey in existingPairKeys) {
+            val fallbackGoldilocks = selection.goldilocksPairs.firstOrNull { pair ->
+                val k = if (pair.itemA.id < pair.itemB.id) "${pair.itemA.id}:${pair.itemB.id}" else "${pair.itemB.id}:${pair.itemA.id}"
+                k !in existingPairKeys
+            }
+            if (fallbackGoldilocks != null) {
+                aId = fallbackGoldilocks.itemA.id
+                bId = fallbackGoldilocks.itemB.id
+            } else {
+                val leastUsed = diversePool.sortedBy { itemUsageCounts[it.id] ?: 0 }
+                var found: Pair<String, String>? = null
+                outer@ for (i in leastUsed.indices) {
+                    for (j in i + 1 until leastUsed.size) {
+                        val id1 = leastUsed[i].id
+                        val id2 = leastUsed[j].id
+                        val k = if (id1 < id2) "$id1:$id2" else "$id2:$id1"
+                        if (k !in existingPairKeys) {
+                            found = id1 to id2
+                            break@outer
+                        }
+                    }
+                }
+                aId = found?.first ?: leastUsed.first().id
+                bId = found?.second ?: leastUsed.last().id
+            }
         }
 
         return CollisionProposal(

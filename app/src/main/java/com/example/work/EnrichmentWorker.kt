@@ -7,7 +7,9 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.example.R
 import com.example.ai.EMBEDDER_MODEL_VERSION
+import com.example.ai.HybridMemoryRetriever
 import com.example.ai.KeepBatchInput
+import com.example.ai.LocalBridgeBackfillEngine
 import com.example.ai.MemoryAiService
 import com.example.ai.OnDeviceTextEmbedder
 import com.example.core.ThemePreferences
@@ -19,9 +21,11 @@ import com.example.data.MemoryRepository
 import com.example.data.UrlMetadataExtractor
 import com.example.data.VoiceMemoRecorder
 import com.example.data.local.CachedMemoryEntity
+import com.example.data.local.MemoryEmbeddingEntity
 import com.example.data.local.SemanticCacheDao
 import com.example.data.local.SemanticCacheDatabase
 import com.example.data.local.VectorBlobCodec
+import com.example.domain.InFlightEnrichmentRegistry
 import com.example.domain.SingleEnrichmentOutcome
 import com.example.domain.SingleEnrichmentRequest
 import com.example.domain.SingleItemEnrichmentOrchestrator
@@ -61,6 +65,11 @@ class EnrichmentWorker(
                 userId = currentUser.uid,
                 repository = repository,
                 aiService = aiService,
+                dao = dao
+            )
+            MODE_LOCAL_BRIDGE_BACKFILL -> runLocalBridgeBackfill(
+                userId = currentUser.uid,
+                repository = repository,
                 dao = dao
             )
             else -> runSingleItemEnrichment(
@@ -316,6 +325,7 @@ class EnrichmentWorker(
                 EnrichmentScheduler.enqueueKeepBatchContinuation(applicationContext)
             } else if (totalProcessed > 0) {
                 EnrichmentScheduler.enqueueAutoClassification(applicationContext, forceRecluster = false)
+                EnrichmentScheduler.enqueueLocalBridgeBackfill(applicationContext)
             }
 
             return Result.success(workDataOf(KEY_PROGRESS_PROCESSED to totalProcessed))
@@ -324,6 +334,152 @@ class EnrichmentWorker(
             return if (runAttemptCount < MAX_RETRY_ATTEMPTS) Result.retry() else Result.failure()
         } catch (err: Exception) {
             Log.w(WORKER_TAG, "Keep batch enrichment error (attempt $runAttemptCount): ${err.message}")
+            return if (runAttemptCount < MAX_RETRY_ATTEMPTS) Result.retry() else Result.failure()
+        }
+    }
+
+    /**
+     * Zero-LLM local vector bridge backfill for enriched Google Keep notes with empty `relatedItemIds`.
+     * Self-sufficient in background: embeds any missing Keep items on-the-fly if the TFLite model is
+     * already cached on disk, persists new vectors + patched memories to Room, and skips in-flight items.
+     */
+    private suspend fun runLocalBridgeBackfill(
+        userId: String,
+        repository: MemoryRepository,
+        dao: SemanticCacheDao
+    ): Result {
+        val startedMs = System.currentTimeMillis()
+        try {
+            val allItems = repository.fetchAllItemsPaginated(userId).getOrNull()
+                ?: runCatching { dao.getCachedMemories(userId).map { it.toMemoryItem() } }.getOrDefault(emptyList())
+            if (allItems.size < 2) return Result.success()
+
+            val vectors = runCatching {
+                dao.getEmbeddingsForUser(userId)
+                    .filter { it.modelVersion == EMBEDDER_MODEL_VERSION }
+                    .mapNotNull { emb ->
+                        val vec = VectorBlobCodec.decode(emb.vectorBlob)
+                        if (vec.isNotEmpty()) emb.itemId to vec else null
+                    }
+                    .toMap()
+                    .toMutableMap()
+            }.getOrDefault(mutableMapOf())
+
+            val eligibleAll = allItems.filter { LocalBridgeBackfillEngine.isEligibleForBackfill(it) }
+            if (eligibleAll.isEmpty()) return Result.success()
+
+            // Embed missing eligible Keep items locally when the TFLite model is already on disk
+            val allMissingVectors = eligibleAll.filter { it.id !in vectors }
+            val missingVectors = allMissingVectors.take(LOCAL_BRIDGE_BATCH_LIMIT)
+            var embedderModelCached = false
+            if (missingVectors.isNotEmpty()) {
+                val embedder = OnDeviceTextEmbedder(applicationContext)
+                try {
+                    embedderModelCached = embedder.isModelCached()
+                    if (embedderModelCached && embedder.ensureInitialized().isSuccess) {
+                        val newEmbeddings = mutableListOf<MemoryEmbeddingEntity>()
+                        for (item in missingVectors) {
+                            val doc = HybridMemoryRetriever.buildEmbeddingDocument(item)
+                            val vec = embedder.embedText(doc, useQueryCache = false)
+                            if (vec != null && vec.isNotEmpty()) {
+                                vectors[item.id] = vec
+                                newEmbeddings.add(
+                                    MemoryEmbeddingEntity(
+                                        userId = userId,
+                                        itemId = item.id,
+                                        contentHash = HybridMemoryRetriever.contentHashFor(item),
+                                        modelVersion = EMBEDDER_MODEL_VERSION,
+                                        dimensions = vec.size,
+                                        vectorBlob = VectorBlobCodec.encode(vec),
+                                        indexedAtEpochMs = System.currentTimeMillis()
+                                    )
+                                )
+                            }
+                        }
+                        if (newEmbeddings.isNotEmpty()) {
+                            runCatching { dao.upsertEmbeddings(newEmbeddings) }
+                        }
+                    }
+                } finally {
+                    embedder.close()
+                }
+            }
+
+            if (vectors.size < 2) {
+                Log.d(WORKER_TAG, "LocalBridgeBackfill deferred: fewer than 2 cached vectors on device.")
+                return Result.success()
+            }
+
+            val categoriesById = repository.fetchSmartCategoriesOnce(userId).associateBy { it.id }
+            val inFlightIds = allItems.map { it.id }.filter { InFlightEnrichmentRegistry.isInFlight(it) }.toSet()
+
+            val patches = LocalBridgeBackfillEngine.computeBackfillPatches(
+                archive = allItems,
+                itemVectors = vectors,
+                inFlightIds = inFlightIds,
+                categoriesById = categoriesById,
+                maxItems = LOCAL_BRIDGE_BATCH_LIMIT,
+                nowMs = System.currentTimeMillis()
+            ).filter { patch -> !InFlightEnrichmentRegistry.isInFlight(patch.itemId) }
+
+            val unembeddedRemaining = if (embedderModelCached) {
+                eligibleAll.count { it.id !in vectors }
+            } else {
+                0
+            }
+
+            if (patches.isEmpty()) {
+                if (unembeddedRemaining > 0) {
+                    EnrichmentScheduler.enqueueLocalBridgeBackfillContinuation(applicationContext)
+                } else {
+                    val fingerprint = LocalBridgeBackfillEngine.unlinkedEligibleFingerprint(allItems)
+                    ThemePreferences(applicationContext).setLastBridgeBackfillFingerprint(fingerprint)
+                }
+                return Result.success(workDataOf(KEY_PROGRESS_PROCESSED to 0))
+            }
+
+            val written = repository.batchUpdateLocalBridges(patches).getOrThrow()
+            val byId = allItems.associateBy { it.id }
+            val updatedCache = patches.mapNotNull { patch ->
+                byId[patch.itemId]?.let { orig ->
+                    CachedMemoryEntity.fromMemoryItem(
+                        userId = userId,
+                        item = orig.copy(
+                            relatedItemIds = patch.relatedItemIds,
+                            relatedBridges = patch.relatedBridges
+                        )
+                    )
+                }
+            }
+            if (updatedCache.isNotEmpty()) {
+                runCatching { dao.upsertCachedMemories(updatedCache) }
+            }
+
+            val hitBatchCap = patches.size >= LOCAL_BRIDGE_BATCH_LIMIT
+            val durationMs = System.currentTimeMillis() - startedMs
+            Log.i(
+                WORKER_TAG,
+                "LocalBridgeBackfill linked=$written hitCap=$hitBatchCap unembeddedRemaining=$unembeddedRemaining durationMs=$durationMs"
+            )
+
+            if ((hitBatchCap && written > 0) || unembeddedRemaining > 0) {
+                EnrichmentScheduler.enqueueLocalBridgeBackfillContinuation(applicationContext)
+            } else {
+                val refreshedCorpus = allItems.map { item ->
+                    val p = patches.firstOrNull { it.itemId == item.id }
+                    if (p != null) item.copy(relatedItemIds = p.relatedItemIds, relatedBridges = p.relatedBridges) else item
+                }
+                ThemePreferences(applicationContext).setLastBridgeBackfillFingerprint(
+                    LocalBridgeBackfillEngine.unlinkedEligibleFingerprint(refreshedCorpus)
+                )
+            }
+
+            return Result.success(workDataOf(KEY_PROGRESS_PROCESSED to written))
+        } catch (ce: CancellationException) {
+            if (ce !is TimeoutCancellationException) throw ce
+            return if (runAttemptCount < MAX_RETRY_ATTEMPTS) Result.retry() else Result.failure()
+        } catch (err: Exception) {
+            Log.w(WORKER_TAG, "LocalBridgeBackfill failed (attempt $runAttemptCount): ${err.message}")
             return if (runAttemptCount < MAX_RETRY_ATTEMPTS) Result.retry() else Result.failure()
         }
     }
@@ -339,7 +495,9 @@ class EnrichmentWorker(
 
         const val MODE_SINGLE_ITEM = "single_item"
         const val MODE_KEEP_BATCH = "keep_batch"
+        const val MODE_LOCAL_BRIDGE_BACKFILL = "local_bridge_backfill"
 
+        private const val LOCAL_BRIDGE_BATCH_LIMIT = 80
         private const val MAX_RETRY_ATTEMPTS = 2
     }
 }

@@ -3,8 +3,10 @@ package com.example.core
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
@@ -12,11 +14,19 @@ import kotlinx.coroutines.flow.map
 
 private val Context.memoryFlowSettingsStore by preferencesDataStore(name = "memoryflow_prefs")
 
+data class DailyDotDismissState(
+    val dayKey: Int = 0,
+    val dismissedIds: Set<String> = emptySet()
+)
+
 class ThemePreferences(private val context: Context) {
     private val themeModeKey = stringPreferencesKey("theme_mode")
     private val weeklyDigestKey = booleanPreferencesKey("weekly_collision_digest_enabled")
     private val autoRouteProjectsKey = booleanPreferencesKey("auto_route_projects_enabled")
     private val lastClusterRefreshMsKey = longPreferencesKey("last_cluster_refresh_ms")
+    private val dailyDotDismissedDayKey = intPreferencesKey("daily_dot_dismissed_day")
+    private val dailyDotDismissedIdsKey = stringSetPreferencesKey("daily_dot_dismissed_ids")
+    private val lastBridgeBackfillFingerprintKey = stringPreferencesKey("last_bridge_backfill_fingerprint")
 
     val themeModeFlow: Flow<ThemeMode> = context.memoryFlowSettingsStore.data.map { prefs ->
         val raw = prefs[themeModeKey]
@@ -33,6 +43,17 @@ class ThemePreferences(private val context: Context) {
 
     val lastClusterRefreshMsFlow: Flow<Long> = context.memoryFlowSettingsStore.data.map { prefs ->
         prefs[lastClusterRefreshMsKey] ?: 0L
+    }
+
+    val dailyDotDismissStateFlow: Flow<DailyDotDismissState> = context.memoryFlowSettingsStore.data.map { prefs ->
+        DailyDotDismissState(
+            dayKey = prefs[dailyDotDismissedDayKey] ?: 0,
+            dismissedIds = prefs[dailyDotDismissedIdsKey] ?: emptySet()
+        )
+    }
+
+    val lastBridgeBackfillFingerprintFlow: Flow<String> = context.memoryFlowSettingsStore.data.map { prefs ->
+        prefs[lastBridgeBackfillFingerprintKey] ?: ""
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {
@@ -56,6 +77,33 @@ class ThemePreferences(private val context: Context) {
     suspend fun setLastClusterRefreshMs(epochMs: Long) {
         context.memoryFlowSettingsStore.edit { prefs ->
             prefs[lastClusterRefreshMsKey] = epochMs
+        }
+    }
+
+    suspend fun dismissDailyDotForDay(dayKey: Int, dotId: String) {
+        context.memoryFlowSettingsStore.edit { prefs ->
+            val currentDay = prefs[dailyDotDismissedDayKey] ?: 0
+            val existing = if (currentDay == dayKey) {
+                prefs[dailyDotDismissedIdsKey] ?: emptySet()
+            } else {
+                emptySet()
+            }
+            prefs[dailyDotDismissedDayKey] = dayKey
+            prefs[dailyDotDismissedIdsKey] = existing + dotId
+        }
+    }
+
+    suspend fun setLastBridgeBackfillFingerprint(fingerprint: String) {
+        context.memoryFlowSettingsStore.edit { prefs ->
+            prefs[lastBridgeBackfillFingerprintKey] = fingerprint
+        }
+    }
+
+    suspend fun clearUserInsightState() {
+        context.memoryFlowSettingsStore.edit { prefs ->
+            prefs.remove(dailyDotDismissedDayKey)
+            prefs.remove(dailyDotDismissedIdsKey)
+            prefs.remove(lastBridgeBackfillFingerprintKey)
         }
     }
 

@@ -125,10 +125,138 @@ class WorldChatToolsTest {
             onToolActivity = { activities.add(it) }
         )
 
-        assertEquals("Action", intentResp.response["resolved_intent"]!!.jsonPrimitive.content)
+        assertEquals("Action", intentResp.response["intent"]!!.jsonPrimitive.content)
         val intentMatches = intentResp.response["matches"]!!.jsonArray
         assertEquals(1, intentMatches.size)
         assertEquals("Build K-Means++ Clustering Pipeline", intentMatches[0].jsonObject["title"]!!.jsonPrimitive.content)
         assertEquals(3, refTable.size)
+    }
+
+    @Test
+    fun worldChatAgent_executeLocalTool_browseEntityFindSimilarAndReadFullMemory() = runBlocking {
+        val enrichedArchive = listOf(
+            MemoryItem(
+                id = "m1",
+                title = "Timber Pavilion Acoustic Study",
+                aiSummary = "Notes on warm timber acoustics and daylighting.",
+                categoryId = "cat_arch",
+                categoryName = "Architecture & Spaces",
+                entities = listOf("Dieter Rams", "Zumthor"),
+                concepts = listOf("timber", "acoustics"),
+                relatedItemIds = listOf("m3"),
+                relatedBridges = listOf("Shared architectural lighting and timber framing")
+            ),
+            MemoryItem(
+                id = "m2",
+                title = "Minimalist AI Interface Principles",
+                aiSummary = "Applying industrial minimalism to agentic UI.",
+                categoryId = "cat_ai",
+                categoryName = "AI Engineering",
+                entities = listOf("dieter rams", "Braun"),
+                concepts = listOf("minimalism")
+            ),
+            MemoryItem(
+                id = "m3",
+                title = "Modular Kitchen Lighting Spec",
+                aiSummary = "Recessed indirect LED strip dimensions.",
+                categoryId = "cat_arch",
+                categoryName = "Architecture & Spaces",
+                entities = listOf("Zumthor"),
+                concepts = listOf("lighting")
+            )
+        )
+
+        val vectors = mapOf(
+            "m1" to floatArrayOf(1.0f, 0.0f, 0.0f),
+            "m2" to floatArrayOf(0.42f, 0.907f, 0.0f), // cos ~ 0.42 cross-cluster -> echo
+            "m3" to floatArrayOf(0.70f, 0.0f, 0.714f)  // cos ~ 0.70 same-cluster -> closely related
+        )
+
+        val agent = WorldChatAgent()
+        val refTable = mutableListOf<MemoryItem>()
+        val accessed = mutableSetOf<String>()
+        val activities = mutableListOf<String>()
+
+        // 1. browse_entity
+        val entityResp = agent.executeLocalTool(
+            call = FunctionCallPart(
+                name = "browse_entity",
+                args = mapOf("entity" to JsonPrimitive("Dieter Rams"))
+            ),
+            archive = enrichedArchive,
+            projects = emptyList(),
+            smartCategories = categories,
+            itemVectors = vectors,
+            refTable = refTable,
+            accessedItemIds = accessed,
+            onToolActivity = { activities.add(it) }
+        )
+        assertEquals("Dieter Rams", entityResp.response["entity"]!!.jsonPrimitive.content)
+        assertEquals(2, entityResp.response["total_mentions"]!!.jsonPrimitive.content.toInt())
+        assertTrue(entityResp.response["spans_clusters"]!!.jsonPrimitive.content.contains("Architecture & Spaces"))
+        assertTrue(entityResp.response["spans_clusters"]!!.jsonPrimitive.content.contains("AI Engineering"))
+        assertEquals(2, entityResp.response["matches"]!!.jsonArray.size)
+
+        // 2. find_similar_items by ref in cross_domain mode
+        val echoResp = agent.executeLocalTool(
+            call = FunctionCallPart(
+                name = "find_similar_items",
+                args = mapOf(
+                    "ref" to JsonPrimitive(1),
+                    "mode" to JsonPrimitive("cross_domain")
+                )
+            ),
+            archive = enrichedArchive,
+            projects = emptyList(),
+            smartCategories = categories,
+            itemVectors = vectors,
+            refTable = refTable,
+            accessedItemIds = accessed,
+            onToolActivity = { activities.add(it) }
+        )
+        val echoNeighbors = echoResp.response["neighbors"]!!.jsonArray
+        assertEquals(1, echoNeighbors.size)
+        assertEquals("Minimalist AI Interface Principles", echoNeighbors[0].jsonObject["title"]!!.jsonPrimitive.content)
+        assertEquals("cross_domain_echo", echoNeighbors[0].jsonObject["tier"]!!.jsonPrimitive.content)
+
+        // 3. find_similar_items by title_query in all mode
+        val titleResp = agent.executeLocalTool(
+            call = FunctionCallPart(
+                name = "find_similar_items",
+                args = mapOf(
+                    "title_query" to JsonPrimitive("Timber Pavilion"),
+                    "mode" to JsonPrimitive("all")
+                )
+            ),
+            archive = enrichedArchive,
+            projects = emptyList(),
+            smartCategories = categories,
+            itemVectors = vectors,
+            refTable = refTable,
+            accessedItemIds = accessed,
+            onToolActivity = { activities.add(it) }
+        )
+        assertEquals(2, titleResp.response["neighbors"]!!.jsonArray.size)
+
+        // 4. read_full_memory includes entities and linked_memories
+        val fullResp = agent.executeLocalTool(
+            call = FunctionCallPart(
+                name = "read_full_memory",
+                args = mapOf("ref" to JsonPrimitive(1))
+            ),
+            archive = enrichedArchive,
+            projects = emptyList(),
+            smartCategories = categories,
+            itemVectors = vectors,
+            refTable = refTable,
+            accessedItemIds = accessed,
+            onToolActivity = { activities.add(it) }
+        )
+        assertTrue(fullResp.response["entities"]!!.jsonPrimitive.content.contains("Dieter Rams"))
+        assertTrue(fullResp.response["linked_memories"]!!.jsonPrimitive.content.contains("Modular Kitchen Lighting Spec"))
+
+        // 5. Archive World Map annotates bridge entity cluster count
+        val worldMap = HybridMemoryRetriever.buildArchiveWorldMap(enrichedArchive)
+        assertTrue(worldMap.contains("Dieter Rams (2 · 2 clusters)"))
     }
 }

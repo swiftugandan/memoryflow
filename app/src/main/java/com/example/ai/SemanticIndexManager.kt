@@ -52,12 +52,19 @@ class SemanticIndexManager(
     private val _status = MutableStateFlow(SemanticIndexStatus())
     val status: StateFlow<SemanticIndexStatus> = _status.asStateFlow()
 
+    private val _vectorsVersion = MutableStateFlow(0L)
+    val vectorsVersion: StateFlow<Long> = _vectorsVersion.asStateFlow()
+
     private var indexingJob: Job? = null
     private var backfillJob: Job? = null
     private var hasLoadedLocalCache = false
     private var hasCompletedBackfill = false
 
     fun currentVectorsSnapshot(): Map<String, FloatArray> = HashMap(vectorMap)
+
+    private fun bumpVectorsVersion() {
+        _vectorsVersion.update { it + 1L }
+    }
 
     /**
      * Bootstraps cached memories + embeddings immediately from Room on startup,
@@ -79,6 +86,9 @@ class SemanticIndexManager(
                     }
                 }
                 hasLoadedLocalCache = true
+                if (vectorMap.isNotEmpty()) {
+                    bumpVectorsVersion()
+                }
 
                 if (cachedEntities.isNotEmpty() && _fullCorpus.value.isEmpty()) {
                     val restored = cachedEntities.map { it.toMemoryItem() }
@@ -151,13 +161,52 @@ class SemanticIndexManager(
     }
 
     fun onItemDeleted(itemId: String) {
-        vectorMap.remove(itemId)
+        val removed = vectorMap.remove(itemId) != null
         hashMap.remove(itemId)
+        if (removed) bumpVectorsVersion()
         scope.launch(Dispatchers.IO) {
             try {
                 dao.deleteCachedMemory(userId, itemId)
                 dao.deleteEmbedding(userId, itemId)
             } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
+     * Re-hydrates cached memories & embeddings written by background WorkManager jobs
+     * (e.g. Local Bridge Backfill for >500-item archives) so in-memory flows reflect updates immediately.
+     */
+    fun refreshFromLocalCache() {
+        scope.launch(Dispatchers.IO) {
+            try {
+                val cachedEntities = dao.getCachedMemories(userId)
+                val cachedEmbeddings = dao.getEmbeddingsForUser(userId)
+                var vectorsChanged = false
+                cachedEmbeddings.forEach { emb ->
+                    if (emb.modelVersion == EMBEDDER_MODEL_VERSION && hashMap[emb.itemId] != emb.contentHash) {
+                        val vec = VectorBlobCodec.decode(emb.vectorBlob)
+                        if (vec.isNotEmpty()) {
+                            vectorMap[emb.itemId] = vec
+                            hashMap[emb.itemId] = emb.contentHash
+                            vectorsChanged = true
+                        }
+                    }
+                }
+                if (cachedEntities.isNotEmpty()) {
+                    val refreshed = cachedEntities
+                        .map { it.toMemoryItem() }
+                        .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                    _fullCorpus.value = refreshed
+                    updateStatusSnapshot(refreshed)
+                }
+                if (vectorsChanged) {
+                    bumpVectorsVersion()
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(INDEX_TAG, "Failed refreshing local semantic cache", e)
             }
         }
     }
@@ -293,6 +342,7 @@ class SemanticIndexManager(
                                 val flushCopy = pendingBatch.toList()
                                 pendingBatch.clear()
                                 withContext(Dispatchers.IO) { dao.upsertEmbeddings(flushCopy) }
+                                bumpVectorsVersion()
                                 updateStatusSnapshot(corpus, stageOverride = SemanticIndexStage.INDEXING)
                             }
                         }
@@ -305,9 +355,11 @@ class SemanticIndexManager(
                         withContext(NonCancellable + Dispatchers.IO) {
                             runCatching { dao.upsertEmbeddings(remaining) }
                         }
+                        bumpVectorsVersion()
                     }
                 }
 
+                bumpVectorsVersion()
                 updateStatusSnapshot(corpus, stageOverride = SemanticIndexStage.READY)
             }
         }
@@ -322,6 +374,7 @@ class SemanticIndexManager(
         hasCompletedBackfill = false
         vectorMap.clear()
         hashMap.clear()
+        bumpVectorsVersion()
 
         scope.launch(Dispatchers.IO) {
             try {
@@ -365,6 +418,7 @@ class SemanticIndexManager(
         backfillJob?.cancel()
         vectorMap.clear()
         hashMap.clear()
+        bumpVectorsVersion()
         withContext(Dispatchers.IO) {
             try {
                 dao.clearCachedMemoriesForUser(userId)

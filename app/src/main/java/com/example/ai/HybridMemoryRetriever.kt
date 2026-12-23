@@ -1,5 +1,6 @@
 package com.example.ai
 
+import com.example.data.MemoryCollision
 import com.example.data.MemoryIntent
 import com.example.data.MemoryItem
 import com.example.data.ProjectLens
@@ -10,6 +11,7 @@ import java.util.Calendar
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.sqrt
+import kotlin.random.Random
 
 /**
  * Pure Kotlin Tier 2 hybrid semantic retrieval engine combining:
@@ -191,7 +193,7 @@ object HybridMemoryRetriever {
         queryVector: FloatArray?,
         itemVectors: Map<String, FloatArray>,
         anchoredItemIds: List<String> = emptyList(),
-        maxResults: Int = 16
+        maxResults: Int = 36
     ): List<MemoryItem> {
         if (archive.isEmpty()) return emptyList()
         if (archive.size <= maxResults) return archive
@@ -289,31 +291,59 @@ object HybridMemoryRetriever {
     }.trim()
 
     /**
-     * Discovers high-serendipity cross-era, cross-concept pairs in the Goldilocks similarity band
-     * (`0.28–0.58` cosine): close enough to share a deep structural or aesthetic bridge, far enough
-     * apart to never feel redundant.
+     * Counts how many times each memory has already appeared in existing collisions
+     * (both active and dismissed) so Discover avoids repeating a single dominant hub memory.
+     */
+    fun buildItemUsageCounts(collisions: List<MemoryCollision>): Map<String, Int> {
+        val counts = mutableMapOf<String, Int>()
+        collisions.forEach { c ->
+            if (c.itemAId.isNotBlank()) counts[c.itemAId] = (counts[c.itemAId] ?: 0) + 1
+            if (c.itemBId.isNotBlank()) counts[c.itemBId] = (counts[c.itemBId] ?: 0) + 1
+        }
+        return counts
+    }
+
+    /**
+     * Discovers high-serendipity cross-era, cross-category, cross-concept pairs in the Goldilocks
+     * similarity band (`0.28–0.58` cosine):
+     * - Strongly penalizes memories already featured in prior collisions (`itemUsageCounts`)
+     * - Rewards cross-Smart-Category contrast and penalizes same-category pairs
+     * - Enforces **vertex-disjoint** suggested pairs so no single hub memory dominates multiple hints
+     * - Applies controlled serendipity jitter and shuffles the final pool to break LLM positional bias
      */
     fun selectCollisionPool(
         archive: List<MemoryItem>,
         itemVectors: Map<String, FloatArray>,
         existingPairKeys: Set<String> = emptySet(),
-        maxPoolSize: Int = 20
+        itemUsageCounts: Map<String, Int> = emptyMap(),
+        maxPoolSize: Int = 20,
+        random: Random = Random.Default
     ): CollisionSelection {
         if (archive.size < 2) return CollisionSelection(archive, emptyList())
 
         val embeddedItems = archive.filter { it.id in itemVectors }
         if (embeddedItems.size < 2) {
             return CollisionSelection(
-                pool = LocalMemoryRetriever.selectForCollision(archive, maxPoolSize),
+                pool = LocalMemoryRetriever.selectForCollision(
+                    archive = archive,
+                    maxResults = maxPoolSize,
+                    itemUsageCounts = itemUsageCounts,
+                    random = random
+                ),
                 goldilocksPairs = emptyList()
             )
         }
 
-        // Cap pairwise scan pool to a cross-era sample of 140 rich items so O(N^2) stays under 15ms
+        // Cap pairwise scan pool to 140 rich, fresh-first items so O(N^2) stays under 15ms
         val scanSample = if (embeddedItems.size <= 140) {
             embeddedItems
         } else {
-            LocalMemoryRetriever.selectForCollision(embeddedItems, maxResults = 140)
+            LocalMemoryRetriever.selectForCollision(
+                archive = embeddedItems,
+                maxResults = 140,
+                itemUsageCounts = itemUsageCounts,
+                random = random
+            )
         }
 
         val scoredPairs = mutableListOf<Pair<SemanticCollisionPair, Double>>()
@@ -322,6 +352,7 @@ object HybridMemoryRetriever {
             val vecA = itemVectors[a.id] ?: continue
             val conceptsA = a.concepts.map { it.lowercase() }.toSet()
             val timeA = a.createdAt?.toDate()?.time ?: 0L
+            val usageA = itemUsageCounts[a.id] ?: 0
 
             for (j in i + 1 until scanSample.size) {
                 val b = scanSample[j]
@@ -336,23 +367,44 @@ object HybridMemoryRetriever {
                 val sharedConcepts = conceptsA.intersect(conceptsB).size
                 val timeB = b.createdAt?.toDate()?.time ?: 0L
                 val daysApart = abs(timeA - timeB) / 86_400_000.0
+                val usageB = itemUsageCounts[b.id] ?: 0
 
-                // Prefer pairs near the sweet spot (0.43), with zero shared surface tags and distinct eras
+                // Prefer pairs near the sweet spot (0.43), zero shared surface tags, distinct Smart Categories,
+                // distinct eras, and strictly deprioritize memories already featured in prior collisions.
                 val closenessToSweetSpot = 1.0 - (abs(cos - GOLDILOCKS_TARGET_COSINE) / 0.16)
                 val conceptContrastBonus = if (sharedConcepts == 0) 0.55 else -0.25 * sharedConcepts
+                val categoryContrastBonus = when {
+                    !a.categoryId.isNullOrBlank() && !b.categoryId.isNullOrBlank() && a.categoryId != b.categoryId -> 0.40
+                    !a.categoryId.isNullOrBlank() && a.categoryId == b.categoryId -> -0.35
+                    else -> 0.0
+                }
                 val eraBonus = (daysApart / 60.0).coerceAtMost(0.45)
                 val richnessBonus = (if (!a.userWhisper.isNullOrBlank()) 0.15 else 0.0) +
                     (if (!b.userWhisper.isNullOrBlank()) 0.15 else 0.0)
+                val repeatPenalty = -1.6 * (usageA + usageB)
+                val serendipityJitter = random.nextDouble(0.0, 0.24)
 
-                val rankScore = closenessToSweetSpot + conceptContrastBonus + eraBonus + richnessBonus
+                val rankScore = closenessToSweetSpot +
+                    conceptContrastBonus +
+                    categoryContrastBonus +
+                    eraBonus +
+                    richnessBonus +
+                    repeatPenalty +
+                    serendipityJitter
                 scoredPairs.add(SemanticCollisionPair(a, b, cos) to rankScore)
             }
         }
 
-        val topPairs = scoredPairs
-            .sortedByDescending { it.second }
-            .map { it.first }
-            .take(5)
+        // Select up to 5 strictly VERTEX-DISJOINT pairs so no single hub memory appears in multiple hints
+        val topPairs = mutableListOf<SemanticCollisionPair>()
+        val usedInTopPairs = mutableSetOf<String>()
+        for ((pair, _) in scoredPairs.sortedByDescending { it.second }) {
+            if (topPairs.size >= 5) break
+            if (pair.itemA.id in usedInTopPairs || pair.itemB.id in usedInTopPairs) continue
+            topPairs.add(pair)
+            usedInTopPairs.add(pair.itemA.id)
+            usedInTopPairs.add(pair.itemB.id)
+        }
 
         val pool = linkedMapOf<String, MemoryItem>()
         topPairs.forEach { pair ->
@@ -361,13 +413,19 @@ object HybridMemoryRetriever {
         }
         if (pool.size < maxPoolSize) {
             val leftover = archive.filter { it.id !in pool }
-            LocalMemoryRetriever.selectForCollision(leftover, maxPoolSize - pool.size).forEach { item ->
+            LocalMemoryRetriever.selectForCollision(
+                archive = leftover,
+                maxResults = maxPoolSize - pool.size,
+                itemUsageCounts = itemUsageCounts,
+                random = random
+            ).forEach { item ->
                 if (pool.size < maxPoolSize) pool[item.id] = item
             }
         }
 
+        // Shuffle the pool before assigning [Ref 1..N] so LLM positional bias never locks onto Ref 1
         return CollisionSelection(
-            pool = pool.values.toList(),
+            pool = pool.values.toList().shuffled(random),
             goldilocksPairs = topPairs
         )
     }
@@ -381,8 +439,6 @@ object HybridMemoryRetriever {
 
         val conceptCounts = mutableMapOf<String, Int>()
         val conceptDisplay = mutableMapOf<String, String>()
-        val entityCounts = mutableMapOf<String, Int>()
-        val entityDisplay = mutableMapOf<String, String>()
         val typeCounts = mutableMapOf<String, Int>()
         val clusterCounts = mutableMapOf<String, Int>()
         val intentCounts = mutableMapOf<String, Int>()
@@ -408,14 +464,6 @@ object HybridMemoryRetriever {
                     conceptDisplay.putIfAbsent(key, clean)
                 }
             }
-            item.entities.forEach { raw ->
-                val clean = raw.trim()
-                val key = clean.lowercase()
-                if (key.length >= 2) {
-                    entityCounts[key] = (entityCounts[key] ?: 0) + 1
-                    entityDisplay.putIfAbsent(key, clean)
-                }
-            }
             val ms = item.createdAt?.toDate()?.time
             if (ms != null && ms > 0L) {
                 if (ms < oldestMs) oldestMs = ms
@@ -431,10 +479,15 @@ object HybridMemoryRetriever {
             .take(26)
             .joinToString(", ") { "${conceptDisplay[it.key] ?: it.key} (${it.value})" }
 
-        val topEntities = entityCounts.entries
-            .sortedByDescending { it.value }
-            .take(12)
-            .joinToString(", ") { "${entityDisplay[it.key] ?: it.key} (${it.value})" }
+        val topEntities = EntityIndexEngine.buildCatalog(archive)
+            .take(18)
+            .joinToString(", ") { summary ->
+                if (summary.isBridgeEntity) {
+                    "${summary.displayName} (${summary.count} · ${summary.clusterIds.size} clusters)"
+                } else {
+                    "${summary.displayName} (${summary.count})"
+                }
+            }
 
         val clusterBreakdown = clusterCounts.entries
             .sortedByDescending { it.value }
@@ -465,7 +518,7 @@ object HybridMemoryRetriever {
             if (typeBreakdown.isNotBlank()) appendLine("Formats: $typeBreakdown")
             if (topConcepts.isNotBlank()) appendLine("Top themes: $topConcepts")
             if (topEntities.isNotBlank()) appendLine("Recurring entities: $topEntities")
-        }.trim().take(1_400)
+        }.trim().take(1_650)
     }
 
     fun extractTopThemes(archive: List<MemoryItem>, limit: Int = 8): List<String> {
@@ -650,7 +703,7 @@ object HybridMemoryRetriever {
         }
         return when {
             "task" in q || "todo" in q || "to-do" in q || "action" in q || "checklist" in q -> MemoryIntent.ACTION
-            "inspir" in q || "aesthetic" in q || "mood" in q || "visual" in q -> MemoryIntent.INSPIRATION
+            "inspir" in q || "aesthetic" in q || "mood" in q || "visual" in q || "vibe" in q -> MemoryIntent.INSPIRATION
             "refer" in q || "article" in q || "guide" in q || "fact" in q || "doc" in q -> MemoryIntent.REFERENCE
             "idea" in q || "concept" in q || "brainstorm" in q || "pitch" in q -> MemoryIntent.IDEA
             "reflect" in q || "journal" in q || "thought" in q || "personal" in q -> MemoryIntent.REFLECTION

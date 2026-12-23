@@ -50,6 +50,7 @@ data class AutoClassifyWorkProgress(
 object EnrichmentScheduler {
 
     private const val KEEP_BATCH_WORK_NAME = "memoryflow_enrich_keep_batch"
+    private const val LOCAL_BRIDGE_BACKFILL_WORK_NAME = "memoryflow_local_bridge_backfill"
     private const val AUTO_CLASSIFY_WORK_NAME = "memoryflow_auto_classify_archive"
     private const val WEEKLY_COLLISION_WORK_NAME = "memoryflow_weekly_collision_digest"
 
@@ -105,6 +106,31 @@ object EnrichmentScheduler {
                 request
             )
     }
+
+    fun enqueueLocalBridgeBackfill(context: Context) {
+        val request = buildLocalBridgeBackfillRequest()
+        WorkManager.getInstance(context.applicationContext)
+            .enqueueUniqueWork(
+                LOCAL_BRIDGE_BACKFILL_WORK_NAME,
+                ExistingWorkPolicy.KEEP,
+                request
+            )
+    }
+
+    fun enqueueLocalBridgeBackfillContinuation(context: Context) {
+        val request = buildLocalBridgeBackfillRequest()
+        WorkManager.getInstance(context.applicationContext)
+            .enqueueUniqueWork(
+                LOCAL_BRIDGE_BACKFILL_WORK_NAME,
+                ExistingWorkPolicy.APPEND_OR_REPLACE,
+                request
+            )
+    }
+
+    fun observeLocalBridgeBackfillSucceededCount(context: Context): Flow<Int> =
+        WorkManager.getInstance(context.applicationContext)
+            .getWorkInfosForUniqueWorkFlow(LOCAL_BRIDGE_BACKFILL_WORK_NAME)
+            .map { infos -> infos.count { it.state == WorkInfo.State.SUCCEEDED } }
 
     fun observeKeepBatchProgress(context: Context): Flow<KeepWorkProgress> =
         WorkManager.getInstance(context.applicationContext)
@@ -203,5 +229,12 @@ object EnrichmentScheduler {
         .setInputData(workDataOf(EnrichmentWorker.KEY_MODE to EnrichmentWorker.MODE_KEEP_BATCH))
         .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 20, TimeUnit.SECONDS)
         .addTag("enrich_keep_batch")
+        .build()
+
+    private fun buildLocalBridgeBackfillRequest() = OneTimeWorkRequestBuilder<EnrichmentWorker>()
+        .setConstraints(networkConstraints())
+        .setInputData(workDataOf(EnrichmentWorker.KEY_MODE to EnrichmentWorker.MODE_LOCAL_BRIDGE_BACKFILL))
+        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+        .addTag("local_bridge_backfill")
         .build()
 }

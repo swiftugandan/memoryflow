@@ -124,4 +124,40 @@
     <string name="share_audio_saved_toast">Audio saved to MemoryFlow</string>
     <string name="share_document_saved_toast">Document saved to MemoryFlow</string>
     <string name="share_file_error_toast">Could not read or save that file.</string>
+
+    <!-- Track 1: Daily Dot (HomeScreen) -->
+    <string name="daily_dot_cd_next">Show next insight</string>
+    <string name="daily_dot_cd_dismiss">Dismiss insight for today</string>
+
+    <!-- Track 1: Item Detail Neighborhood & Entity Chips -->
+    <string name="item_entities_header">Mentions</string>
+    <string name="cd_explore_entity">Filter archive by %1$s</string>
+    <string name="cd_explore_bridge_entity">Filter archive by bridge entity %1$s spanning %2$d themes</string>
+    <string name="item_neighborhood_header">Also in your world</string>
+    <string name="item_neighborhood_badge_semantic">On-device</string>
+    <string name="item_neighborhood_badge_lexical">Keyword match</string>
+    <string name="item_neighborhood_indexing_hint">Building on-device meaning index to surface subtle echoes…</string>
+    <string name="item_neighborhood_tier_duplicate">Possible duplicate</string>
+    <string name="item_neighborhood_tier_related">Closely related</string>
+    <string name="item_neighborhood_tier_echo">Cross-domain echo</string>
+    <string name="item_neighborhood_compare_chat">Compare in Chat</string>
+    <string name="cd_compare_echo_in_chat">Compare this echo with current memory in World Chat</string>
+
+    <!-- Track 1: Archive Entity Hub -->
+    <string name="archive_entities_chip_label">Entities</string>
+    <string name="archive_entities_chip_selected">Entity: %1$s</string>
+    <string name="archive_entity_directory_title">Entities in Your World</string>
+    <string name="archive_entity_directory_subtitle">People, tools, places, and books linking your memories</string>
+    <string name="archive_entity_search_hint">Search entities…</string>
+    <string name="archive_entity_sort_connected">Most connected</string>
+    <string name="archive_entity_sort_bridges">Bridges</string>
+    <string name="archive_entity_sort_recent">Recent</string>
+    <string name="archive_entity_empty">No entities extracted yet. Enrich memories to populate your Entity Hub.</string>
+    <string name="archive_entity_no_match">No entities match that search.</string>
+    <string name="archive_entity_bridge_badge">Bridge · %1$d themes</string>
+    <string name="archive_entity_mentions_count">%1$d memories</string>
+    <string name="archive_entity_banner_subtitle_bridge">%1$d memories across %2$d themes</string>
+    <string name="archive_entity_banner_subtitle_single">%1$d memories</string>
+    <string name="archive_entity_banner_ask_world">Ask World</string>
+    <string name="cd_clear_entity_filter">Clear entity filter</string>
 </resources>

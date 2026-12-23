@@ -3,6 +3,7 @@ package com.example.ai
 import com.example.data.MemoryItem
 import com.example.data.ProjectLens
 import kotlin.math.ln
+import kotlin.random.Random
 
 /**
  * Zero-cost on-device candidate retriever combining weighted BM25/TF-IDF lexical scoring,
@@ -30,7 +31,7 @@ object LocalMemoryRetriever {
         queryText: String,
         archive: List<MemoryItem>,
         anchoredItemIds: List<String> = emptyList(),
-        maxResults: Int = 16
+        maxResults: Int = 36
     ): List<MemoryItem> {
         if (archive.isEmpty()) return emptyList()
         if (archive.size <= maxResults) return archive
@@ -163,15 +164,25 @@ object LocalMemoryRetriever {
     }
 
     /**
-     * Selects a cross-era, cross-concept pool specifically designed to maximize serendipitous
-     * contrast for Weekly Collisions (mixing oldest, mid-era, and newest items from distinct themes).
+     * Selects a cross-era, cross-category, cross-concept pool specifically designed to maximize
+     * serendipitous contrast for Weekly Collisions while penalizing already-featured memories.
      */
     fun selectForCollision(
         archive: List<MemoryItem>,
-        maxResults: Int = 24
+        maxResults: Int = 24,
+        itemUsageCounts: Map<String, Int> = emptyMap(),
+        random: Random? = null
     ): List<MemoryItem> {
-        if (archive.size <= maxResults) return archive
-        return selectDiverseSample(archive, maxResults)
+        if (archive.size <= maxResults) {
+            return if (random != null) archive.shuffled(random) else archive
+        }
+        val sampled = selectDiverseSample(
+            pool = archive,
+            count = maxResults,
+            itemUsageCounts = itemUsageCounts,
+            random = random
+        )
+        return if (random != null) sampled.shuffled(random) else sampled
     }
 
     /**
@@ -278,7 +289,9 @@ object LocalMemoryRetriever {
 
     private fun selectDiverseSample(
         pool: List<MemoryItem>,
-        count: Int
+        count: Int,
+        itemUsageCounts: Map<String, Int> = emptyMap(),
+        random: Random? = null
     ): List<MemoryItem> {
         if (pool.size <= count) return pool
 
@@ -286,8 +299,9 @@ object LocalMemoryRetriever {
         val chronological = pool.sortedBy { it.createdAt?.toDate()?.time ?: 0L }
         val chosen = linkedMapOf<String, MemoryItem>()
         val seenPrimaryConcepts = mutableSetOf<String>()
+        val seenCategoryIds = mutableSetOf<String>()
 
-        // Stride across eras while preferring distinct primary concepts and rich items
+        // Stride across eras while strongly preferring fresh (unused) items, distinct clusters, and distinct concepts
         val step = (chronological.size.toDouble() / count.toDouble()).coerceAtLeast(1.0)
         var cursor = 0.0
         while (chosen.size < count && cursor < chronological.size) {
@@ -296,23 +310,30 @@ object LocalMemoryRetriever {
             val window = chronological.subList(windowStart, windowEnd)
 
             val best = window.maxByOrNull { item ->
+                val usage = itemUsageCounts[item.id] ?: 0
+                val freshness = -3.0 * usage
                 val conceptKey = item.concepts.firstOrNull()?.lowercase().orEmpty()
-                val novelty = if (conceptKey.isNotEmpty() && conceptKey !in seenPrimaryConcepts) 2.0 else 0.0
-                val richness = (if (!item.userWhisper.isNullOrBlank()) 1.2 else 0.0) +
-                    (if (item.nuggets.isNotEmpty()) 0.8 else 0.0) +
-                    (if (item.aiSummary.length > 40) 0.5 else 0.0)
-                novelty + richness
+                val conceptNovelty = if (conceptKey.isNotEmpty() && conceptKey !in seenPrimaryConcepts) 1.8 else 0.0
+                val categoryKey = item.categoryId?.takeIf { it.isNotBlank() }
+                val categoryNovelty = if (categoryKey != null && categoryKey !in seenCategoryIds) 1.5 else 0.0
+                val richness = (if (!item.userWhisper.isNullOrBlank()) 0.9 else 0.0) +
+                    (if (item.nuggets.isNotEmpty()) 0.6 else 0.0) +
+                    (if (item.aiSummary.length > 40) 0.4 else 0.0)
+                val jitter = random?.nextDouble(0.0, 1.0) ?: 0.0
+                freshness + conceptNovelty + categoryNovelty + richness + jitter
             }
             if (best != null && best.id !in chosen) {
                 chosen[best.id] = best
                 best.concepts.firstOrNull()?.lowercase()?.let(seenPrimaryConcepts::add)
+                best.categoryId?.takeIf { it.isNotBlank() }?.let(seenCategoryIds::add)
             }
             cursor += step
         }
 
-        // Top off if any slots left
+        // Top off if any slots left, preferring least-used items first
         if (chosen.size < count) {
-            for (item in chronological) {
+            val remainingOrdered = chronological.sortedBy { itemUsageCounts[it.id] ?: 0 }
+            for (item in remainingOrdered) {
                 if (chosen.size >= count) break
                 if (item.id !in chosen) chosen[item.id] = item
             }

@@ -17,6 +17,7 @@ import androidx.work.WorkerParameters
 import com.example.MainActivity
 import com.example.R
 import com.example.ai.EMBEDDER_MODEL_VERSION
+import com.example.ai.HybridMemoryRetriever
 import com.example.ai.MemoryAiService
 import com.example.core.ThemePreferences
 import com.example.core.ensureAppCheckInitializedForWorker
@@ -75,6 +76,7 @@ class WeeklyCollisionWorker(
 
             val existingCollisions = repository.fetchCollisionsOnce(currentUser.uid, limit = 60L)
             val existingPairKeys = buildExistingPairKeys(existingCollisions)
+            val itemUsageCounts = HybridMemoryRetriever.buildItemUsageCounts(existingCollisions)
 
             val vectors = runCatching {
                 dao.getEmbeddingsForUser(currentUser.uid)
@@ -89,7 +91,8 @@ class WeeklyCollisionWorker(
             val result = aiService.generateCollision(
                 archive = archive,
                 existingPairKeys = existingPairKeys,
-                itemVectors = vectors
+                itemVectors = vectors,
+                itemUsageCounts = itemUsageCounts
             ) ?: return Result.success()
 
             val byId = archive.associateBy { it.id }

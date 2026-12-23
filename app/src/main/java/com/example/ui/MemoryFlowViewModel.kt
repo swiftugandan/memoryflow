@@ -7,8 +7,10 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.EmergentTaxonomyEngine
+import com.example.ai.EntitySummary
 import com.example.ai.HybridMemoryRetriever
 import com.example.ai.HybridSearchHit
+import com.example.ai.ItemDetailInsightsUiState
 import com.example.ai.MemoryAiService
 import com.example.ai.OnDeviceTextEmbedder
 import com.example.ai.SemanticIndexManager
@@ -41,10 +43,12 @@ import com.example.data.UrlMetadataExtractor
 import com.example.data.VoiceMemoRecorder
 import com.example.data.WorldChatMessage
 import com.example.data.local.SemanticCacheDatabase
+import com.example.domain.DailyDotCardModel
 import com.example.domain.SingleItemEnrichmentOrchestrator
 import com.example.ui.coordinators.AutoClassificationCoordinator
 import com.example.ui.coordinators.CaptureCoordinator
 import com.example.ui.coordinators.ChatSessionCoordinator
+import com.example.ui.coordinators.InsightsCoordinator
 import com.example.work.AutoClassifyWorkProgress
 import com.example.work.EnrichmentScheduler
 import com.example.work.KeepWorkProgress
@@ -87,6 +91,7 @@ data class ChatStreamingState(
     val toolSteps: List<String> = emptyList(),
     val partialReply: String = "",
     val groundedCount: Int = 0,
+    val totalArchiveCount: Int = 0,
     val errorMessage: String? = null,
     val canRetry: Boolean = false
 )
@@ -313,6 +318,20 @@ class MemoryFlowViewModel(
         postFeedback = { msg, err -> postFeedback(msg, isError = err) }
     )
 
+    private val insightsCoordinator = InsightsCoordinator(
+        appContext = appContext,
+        repository = repository,
+        semanticIndexManager = semanticIndexManager,
+        themePreferences = themePreferences,
+        scope = viewModelScope,
+        itemsState = itemsState,
+        projectsState = projectsState,
+        collisionsState = collisionsState,
+        smartCategoriesState = smartCategoriesState,
+        currentProjects = ::currentProjects,
+        postFeedback = { msg, err -> postFeedback(msg, isError = err) }
+    )
+
     val autoClassificationStatus: StateFlow<AutoClassificationStatus> = combine(
         itemsState,
         reviewQueueItems,
@@ -321,6 +340,10 @@ class MemoryFlowViewModel(
         val items = (itemsUi as? UiState.Success)?.data.orEmpty()
         classificationCoordinator.buildStatus(items, reviewQueue, work)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AutoClassificationStatus())
+
+    val entityCatalog: StateFlow<List<EntitySummary>> = insightsCoordinator.entityCatalog
+    val activeDailyDot: StateFlow<DailyDotCardModel?> = insightsCoordinator.activeDailyDot
+    val hasMoreDailyDots: StateFlow<Boolean> = insightsCoordinator.hasMoreDailyDots
 
     val isCapturing: StateFlow<Boolean> = captureCoordinator.isCapturing
     val enrichingItemIds: StateFlow<Set<String>> = captureCoordinator.enrichingItemIds
@@ -453,6 +476,7 @@ class MemoryFlowViewModel(
         viewModelScope.launch {
             commitPendingDeletesImmediately()
             semanticIndexManager.clearLocalCacheForUser()
+            themePreferences.clearUserInsightState()
             withContext(Dispatchers.IO) {
                 HighResImageStore.clearForUser(appContext, currentUserId)
             }
@@ -565,6 +589,12 @@ class MemoryFlowViewModel(
 
     fun askWorldAboutProject(project: ProjectLens) = chatCoordinator.askWorldAboutProject(project)
 
+    fun askWorldWithSeed(
+        prompt: String,
+        seedItemIds: List<String>,
+        threadTitle: String? = null
+    ) = chatCoordinator.askWorldWithSeed(prompt, seedItemIds, threadTitle)
+
     fun updateChatThreadMeta(threadId: String, customTitle: String?, pinned: Boolean) =
         chatCoordinator.updateChatThreadMeta(threadId, customTitle, pinned)
 
@@ -584,6 +614,55 @@ class MemoryFlowViewModel(
     fun dismissChatError() = chatCoordinator.dismissChatError()
 
     fun clearActiveChatThread() = chatCoordinator.clearActiveChatThread()
+
+    // --- On-Device Insights delegations ---
+
+    fun observeItemInsights(itemId: String): Flow<ItemDetailInsightsUiState> =
+        insightsCoordinator.observeItemInsights(itemId)
+
+    fun dismissDailyDot(dot: DailyDotCardModel) =
+        insightsCoordinator.dismissDailyDot(dot)
+
+    fun pinItemToProjectById(projectId: String, itemId: String) =
+        insightsCoordinator.pinItemToProjectById(projectId, itemId)
+
+    fun createProjectFromMomentum(
+        topic: String,
+        itemIds: List<String>,
+        onCreated: (String) -> Unit = {}
+    ) {
+        val cleanTitle = topic.trim()
+        if (cleanTitle.isEmpty()) return
+        val distinctIds = itemIds.distinct()
+        viewModelScope.launch {
+            repository.createProject(
+                title = cleanTitle,
+                subtitle = "Emerging theme from recent captures",
+                brainDump = "Auto-seeded from recent memories exploring $cleanTitle.",
+                status = ProjectStatus.IDEA,
+                coverStyle = CoverStyle.FOREST
+            ).onSuccess { projectId ->
+                if (distinctIds.isNotEmpty()) {
+                    repository.updateProjectPinnedItems(projectId, distinctIds)
+                }
+                onCreated(projectId)
+                val newLens = ProjectLens(
+                    id = projectId,
+                    title = cleanTitle,
+                    subtitle = "Emerging theme from recent captures",
+                    brainDump = "Auto-seeded from recent memories exploring $cleanTitle.",
+                    status = ProjectStatus.IDEA.value,
+                    coverStyle = CoverStyle.FOREST.value,
+                    pinnedItemIds = distinctIds
+                )
+                if (currentItems().isNotEmpty()) {
+                    refreshProjectLens(newLens)
+                }
+            }.onFailure { err ->
+                postFeedback(err.message ?: "Could not create project lens.", isError = true)
+            }
+        }
+    }
 
     // --- Feedback & Profile ---
 
@@ -916,15 +995,18 @@ class MemoryFlowViewModel(
         viewModelScope.launch {
             _isGeneratingCollision.value = true
             try {
-                val existingPairs = currentCollisions().map { c ->
+                val allCollisions = currentCollisions()
+                val existingPairs = allCollisions.map { c ->
                     listOf(c.itemAId, c.itemBId).sorted().joinToString(":")
                 }.toSet()
+                val itemUsageCounts = HybridMemoryRetriever.buildItemUsageCounts(allCollisions)
 
                 val vectors = semanticIndexManager.currentVectorsSnapshot()
                 val proposal = aiService.generateCollision(
                     archive = archive,
                     existingPairKeys = existingPairs,
-                    itemVectors = vectors
+                    itemVectors = vectors,
+                    itemUsageCounts = itemUsageCounts
                 )
                 if (proposal != null) {
                     val itemA = archive.firstOrNull { it.id == proposal.itemAId }

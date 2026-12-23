@@ -59,8 +59,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.outlined.Category
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.ui.text.style.TextOverflow
 import com.example.R
+import com.example.ai.EntityIndexEngine
+import com.example.ai.EntitySummary
 import com.example.ai.HybridSearchHit
 import com.example.ai.LocalMemoryRetriever
 import com.example.ai.SemanticIndexStatus
@@ -72,6 +77,7 @@ import com.example.data.ProjectLens
 import com.example.data.SmartCategory
 import com.example.data.UiState
 import com.example.ui.components.ClassificationReviewSheet
+import com.example.ui.components.EntityDirectorySheet
 import com.example.ui.components.SmartClusterCard
 import com.example.ui.components.clusterIconFor
 import com.example.ui.components.intentIconFor
@@ -109,6 +115,10 @@ fun ArchiveScreen(
     onConsumeInitialQuery: () -> Unit = {},
     initialCategoryId: String? = null,
     onConsumeInitialCategoryId: () -> Unit = {},
+    initialEntity: String? = null,
+    onConsumeInitialEntity: () -> Unit = {},
+    entityCatalog: List<EntitySummary> = emptyList(),
+    onAskWorldAboutEntity: (String, List<String>) -> Unit = { _, _ -> },
     initialOpenReview: Boolean = false,
     onConsumeInitialOpenReview: () -> Unit = {},
     selectedItemId: String? = null,
@@ -118,6 +128,7 @@ fun ArchiveScreen(
     var query by rememberSaveable { mutableStateOf("") }
     var selectedType by remember { mutableStateOf<CaptureType?>(null) }
     var selectedCategoryId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedEntity by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedIntent by remember { mutableStateOf<MemoryIntent?>(null) }
     var bookmarkedOnly by remember { mutableStateOf(false) }
     var selectionMode by remember { mutableStateOf(false) }
@@ -125,12 +136,14 @@ fun ArchiveScreen(
     var showBulkProjectPicker by remember { mutableStateOf(false) }
     var showBulkClusterPicker by remember { mutableStateOf(false) }
     var showReviewSheet by remember { mutableStateOf(false) }
+    var showEntityDirectory by remember { mutableStateOf(false) }
 
     LaunchedEffect(initialQuery) {
         if (initialQuery.isNotBlank()) {
             query = initialQuery
             selectedType = null
             selectedCategoryId = null
+            selectedEntity = null
             selectedIntent = null
             bookmarkedOnly = false
             onConsumeInitialQuery()
@@ -141,9 +154,22 @@ fun ArchiveScreen(
         if (!initialCategoryId.isNullOrBlank()) {
             selectedCategoryId = initialCategoryId
             selectedType = null
+            selectedEntity = null
             selectedIntent = null
             bookmarkedOnly = false
             onConsumeInitialCategoryId()
+        }
+    }
+
+    LaunchedEffect(initialEntity) {
+        if (!initialEntity.isNullOrBlank()) {
+            selectedEntity = initialEntity.trim()
+            query = ""
+            selectedType = null
+            selectedCategoryId = null
+            selectedIntent = null
+            bookmarkedOnly = false
+            onConsumeInitialEntity()
         }
     }
 
@@ -162,14 +188,32 @@ fun ArchiveScreen(
     val orderedCategories = remember(smartCategories, categoryCounts) {
         smartCategories.sortedByDescending { categoryCounts[it.id] ?: 0 }
     }
+    val activeEntitySummary = remember(selectedEntity, entityCatalog) {
+        val normKey = selectedEntity?.let { EntityIndexEngine.normalizeKey(it) }?.takeIf { it.isNotEmpty() }
+            ?: return@remember null
+        entityCatalog.firstOrNull { it.key == normKey }
+    }
 
-    val filteredBase = remember(allItems, selectedType, bookmarkedOnly, selectedCategoryId, selectedIntent) {
-        allItems.filter { item ->
+    val filteredBase = remember(
+        allItems,
+        selectedType,
+        bookmarkedOnly,
+        selectedCategoryId,
+        selectedIntent,
+        selectedEntity
+    ) {
+        val base = allItems.filter { item ->
             val matchesType = selectedType == null || item.captureTypeEnum() == selectedType
             val matchesBookmark = !bookmarkedOnly || item.bookmarked
             val matchesCategory = selectedCategoryId == null || item.categoryId == selectedCategoryId
             val matchesIntent = selectedIntent == null || item.intentEnum() == selectedIntent
             matchesType && matchesBookmark && matchesCategory && matchesIntent
+        }
+        val activeEntity = selectedEntity
+        if (activeEntity.isNullOrBlank()) {
+            base
+        } else {
+            EntityIndexEngine.filterArchiveByEntity(activeEntity, base)
         }
     }
 
@@ -573,15 +617,48 @@ fun ArchiveScreen(
                 ) {
                     item {
                         FilterChip(
-                            selected = selectedType == null && !bookmarkedOnly && selectedIntent == null && selectedCategoryId == null,
+                            selected = selectedType == null &&
+                                !bookmarkedOnly &&
+                                selectedIntent == null &&
+                                selectedCategoryId == null &&
+                                selectedEntity == null,
                             onClick = {
                                 selectedType = null
                                 bookmarkedOnly = false
                                 selectedIntent = null
                                 selectedCategoryId = null
+                                selectedEntity = null
                             },
                             label = { Text("All") }
                         )
+                    }
+                    if (entityCatalog.isNotEmpty() || selectedEntity != null) {
+                        item {
+                            val activeLabel = activeEntitySummary?.displayName ?: selectedEntity
+                            FilterChip(
+                                selected = selectedEntity != null,
+                                onClick = { showEntityDirectory = true },
+                                label = {
+                                    Text(
+                                        text = if (activeLabel != null) {
+                                            stringResource(R.string.archive_entities_chip_selected, activeLabel)
+                                        } else {
+                                            stringResource(R.string.archive_entities_chip_label)
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Hub,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                modifier = Modifier.testTag("archive_entity_filter_chip")
+                            )
+                        }
                     }
                     item {
                         FilterChip(
@@ -614,6 +691,97 @@ fun ArchiveScreen(
                             onClick = { selectedType = if (selectedType == type) null else type },
                             label = { Text(type.label) }
                         )
+                    }
+                }
+
+                // Active Entity Context Banner
+                val currentEntity = selectedEntity
+                if (!currentEntity.isNullOrBlank()) {
+                    val entityDisplay = activeEntitySummary?.displayName ?: currentEntity
+                    val clusterCount = activeEntitySummary?.clusterIds?.size ?: 0
+                    val matchCount = filteredBase.size
+                    val bannerSubtitle = if (clusterCount >= 2) {
+                        stringResource(
+                            R.string.archive_entity_banner_subtitle_bridge,
+                            matchCount,
+                            clusterCount
+                        )
+                    } else {
+                        stringResource(R.string.archive_entity_banner_subtitle_single, matchCount)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = extColors.clusterSlateBg,
+                        border = BorderStroke(1.dp, extColors.clusterSlateFg.copy(alpha = 0.2f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp)
+                            .testTag("archive_entity_context_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Hub,
+                                contentDescription = null,
+                                tint = extColors.clusterSlateFg,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = entityDisplay,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = extColors.clusterSlateFg,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = bannerSubtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = extColors.clusterSlateFg.copy(alpha = 0.82f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    onAskWorldAboutEntity(
+                                        entityDisplay,
+                                        filteredBase.take(8).map { it.id }
+                                    )
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("archive_entity_banner_ask_world")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.GraphicEq,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = stringResource(R.string.archive_entity_banner_ask_world),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1
+                                )
+                            }
+                            IconButton(
+                                onClick = { selectedEntity = null },
+                                modifier = Modifier.testTag("archive_entity_banner_clear")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = stringResource(R.string.cd_clear_entity_filter),
+                                    tint = extColors.clusterSlateFg,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -865,6 +1033,18 @@ fun ArchiveScreen(
             onUpdateManual = onUpdateItemClassification,
             onOpenItem = onOpenItem,
             onClose = { showReviewSheet = false }
+        )
+    }
+
+    if (showEntityDirectory) {
+        EntityDirectorySheet(
+            entities = entityCatalog,
+            selectedEntityName = selectedEntity,
+            onSelectEntity = { summary ->
+                selectedEntity = summary.displayName
+                showEntityDirectory = false
+            },
+            onDismiss = { showEntityDirectory = false }
         )
     }
 }

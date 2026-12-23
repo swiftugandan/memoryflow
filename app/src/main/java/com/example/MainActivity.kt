@@ -89,10 +89,13 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
+import com.example.ai.ItemDetailInsightsUiState
 import com.example.ai.MemoryAiService
 import com.example.auth.authStateFlow
 import com.example.auth.onGoogleSignInClicked
 import com.example.auth.signOut
+import com.example.domain.DailyDotCardModel
+import com.example.domain.DailyDotKind
 import com.example.core.ThemePreferences
 import com.example.core.configureAppCheck
 import com.example.data.CaptureType
@@ -276,6 +279,9 @@ private fun MemoryFlowAuthenticatedShell(
     val isImportingKeep by viewModel.isImportingKeep.collectAsStateWithLifecycle()
     val isExporting by viewModel.isExporting.collectAsStateWithLifecycle()
     val isDeletingAccount by viewModel.isDeletingAccount.collectAsStateWithLifecycle()
+    val entityCatalog by viewModel.entityCatalog.collectAsStateWithLifecycle()
+    val activeDailyDot by viewModel.activeDailyDot.collectAsStateWithLifecycle()
+    val hasMoreDailyDots by viewModel.hasMoreDailyDots.collectAsStateWithLifecycle()
     val feedback by viewModel.feedback.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -304,9 +310,9 @@ private fun MemoryFlowAuthenticatedShell(
 
     var showCaptureSheet by remember { mutableStateOf(false) }
     var showReauthDeleteDialog by remember { mutableStateOf(false) }
-    var pendingChatPrompt by remember { mutableStateOf<String?>(null) }
     var pendingArchiveQuery by remember { mutableStateOf("") }
     var pendingArchiveCategoryId by remember { mutableStateOf<String?>(null) }
+    var pendingArchiveEntity by remember { mutableStateOf<String?>(null) }
     var pendingArchiveOpenReview by remember { mutableStateOf(false) }
     var selectedTabletProjectId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedTabletItemId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -330,31 +336,144 @@ private fun MemoryFlowAuthenticatedShell(
         }
     }
 
-    fun openArchiveForConcept(concept: String) {
-        pendingArchiveQuery = concept.trim()
-        navController.navigate(ArchiveRoute) {
-            launchSingleTop = true
+    fun navigateToArchiveFlat() {
+        if (!navController.popBackStack(ArchiveRoute, inclusive = false)) {
+            navController.navigate(ArchiveRoute) {
+                launchSingleTop = true
+            }
         }
     }
 
+    fun openArchiveForConcept(concept: String) {
+        pendingArchiveCategoryId = null
+        pendingArchiveEntity = null
+        pendingArchiveQuery = concept.trim()
+        navigateToArchiveFlat()
+    }
+
     fun openArchiveForCategory(categoryId: String) {
+        pendingArchiveQuery = ""
+        pendingArchiveEntity = null
         pendingArchiveCategoryId = categoryId
-        navController.navigate(ArchiveRoute) {
-            launchSingleTop = true
-        }
+        navigateToArchiveFlat()
+    }
+
+    fun openArchiveForEntity(entityName: String) {
+        pendingArchiveQuery = ""
+        pendingArchiveCategoryId = null
+        pendingArchiveEntity = entityName.trim()
+        navigateToArchiveFlat()
     }
 
     fun openArchiveForReview() {
         pendingArchiveOpenReview = true
-        navController.navigate(ArchiveRoute) {
-            launchSingleTop = true
-        }
+        navigateToArchiveFlat()
     }
 
     fun openProjectInChat(project: ProjectLens) {
         viewModel.askWorldAboutProject(project)
         navController.navigate(ChatRoute) {
             launchSingleTop = true
+        }
+    }
+
+    fun openSeededChat(prompt: String, seedItemIds: List<String>, threadTitle: String? = null) {
+        viewModel.askWorldWithSeed(
+            prompt = prompt,
+            seedItemIds = seedItemIds,
+            threadTitle = threadTitle
+        )
+        navController.navigate(ChatRoute) {
+            launchSingleTop = true
+        }
+    }
+
+    fun openCompareMemoriesInChat(source: com.example.data.MemoryItem, neighbor: com.example.data.MemoryItem) {
+        openSeededChat(
+            prompt = "Compare \"${source.title}\" and \"${neighbor.title}\" from my archive. What surprising thread connects them, and what concrete idea or next step could I synthesize from both?",
+            seedItemIds = listOf(source.id, neighbor.id),
+            threadTitle = "Echo: ${source.title.take(28)}"
+        )
+    }
+
+    fun openEntityInChat(entityName: String, seedIds: List<String>) {
+        openSeededChat(
+            prompt = "Trace everything I've saved mentioning $entityName across my archive. What patterns, contrasting perspectives, or open threads connect these memories?",
+            seedItemIds = seedIds,
+            threadTitle = entityName.take(36)
+        )
+    }
+
+    fun handleDailyDotPrimary(dot: DailyDotCardModel, useNavRail: Boolean) {
+        when (dot.kind) {
+            DailyDotKind.COLLISION_SPARK -> navigateTopLevel(DiscoverRoute)
+            DailyDotKind.TOPIC_MOMENTUM -> {
+                val topic = dot.topicLabel ?: dot.headline
+                viewModel.createProjectFromMomentum(
+                    topic = topic,
+                    itemIds = dot.relatedItemIds,
+                    onCreated = { id ->
+                        if (useNavRail) {
+                            selectedTabletProjectId = id
+                            navigateTopLevel(ProjectsRoute)
+                        } else {
+                            navController.navigate(ProjectDetailRoute(id))
+                        }
+                    }
+                )
+            }
+            DailyDotKind.TIME_CAPSULE_ECHO -> {
+                openSeededChat(
+                    prompt = dot.chatSeedPrompt
+                        ?: "Compare these two memories from different eras in my archive and highlight the hidden thread connecting them.",
+                    seedItemIds = dot.relatedItemIds,
+                    threadTitle = dot.chatThreadTitle
+                )
+            }
+            DailyDotKind.PROJECT_BRIDGE -> {
+                val pid = dot.projectId
+                val iid = dot.primaryItemId
+                if (!pid.isNullOrBlank() && !iid.isNullOrBlank()) {
+                    viewModel.pinItemToProjectById(pid, iid)
+                    viewModel.dismissDailyDot(dot)
+                }
+            }
+            DailyDotKind.BRIDGE_ENTITY -> {
+                val entity = dot.entityName
+                if (!entity.isNullOrBlank()) {
+                    openArchiveForEntity(entity)
+                }
+            }
+        }
+    }
+
+    fun handleDailyDotSecondary(dot: DailyDotCardModel) {
+        when (dot.kind) {
+            DailyDotKind.COLLISION_SPARK -> {
+                openSeededChat(
+                    prompt = dot.chatSeedPrompt ?: dot.headline,
+                    seedItemIds = dot.relatedItemIds,
+                    threadTitle = dot.chatThreadTitle
+                )
+            }
+            DailyDotKind.TOPIC_MOMENTUM -> {
+                val topic = dot.topicLabel
+                if (!topic.isNullOrBlank()) {
+                    openArchiveForConcept(topic)
+                }
+            }
+            DailyDotKind.TIME_CAPSULE_ECHO -> {
+                dot.secondaryItemId?.let { navController.navigate(ItemDetailRoute(it)) }
+            }
+            DailyDotKind.PROJECT_BRIDGE -> {
+                dot.primaryItemId?.let { navController.navigate(ItemDetailRoute(it)) }
+            }
+            DailyDotKind.BRIDGE_ENTITY -> {
+                val entity = dot.entityName
+                if (!entity.isNullOrBlank()) {
+                    openEntityInChat(entity, dot.relatedItemIds)
+                }
+            }
         }
     }
 
@@ -484,11 +603,21 @@ private fun MemoryFlowAuthenticatedShell(
                                     enrichingItemIds = enrichingIds,
                                     smartCategories = allSmartCategories,
                                     reviewQueueCount = reviewQueueItems.size,
+                                    dailyDot = activeDailyDot,
+                                    hasMoreDailyDots = hasMoreDailyDots,
+                                    onDailyDotPrimaryAction = { dot -> handleDailyDotPrimary(dot, useNavRail) },
+                                    onDailyDotSecondaryAction = ::handleDailyDotSecondary,
+                                    onDismissDailyDot = { dot -> viewModel.dismissDailyDot(dot) },
                                     onOpenProjects = { navigateTopLevel(ProjectsRoute) },
                                     onOpenDiscover = { navigateTopLevel(DiscoverRoute) },
                                     onOpenChat = { prompt ->
-                                        pendingChatPrompt = prompt
-                                        navController.navigate(ChatRoute)
+                                        val cleanPrompt = prompt?.trim()
+                                        if (!cleanPrompt.isNullOrEmpty()) {
+                                            viewModel.askWorld(cleanPrompt)
+                                        }
+                                        navController.navigate(ChatRoute) {
+                                            launchSingleTop = true
+                                        }
                                     },
                                     onOpenCapture = { showCaptureSheet = true },
                                     onOpenArchive = { navController.navigate(ArchiveRoute) },
@@ -628,8 +757,11 @@ private fun MemoryFlowAuthenticatedShell(
                                     onSparkCollision = { viewModel.generateNewCollision() },
                                     onDismissCollision = { id -> viewModel.dismissCollision(id) },
                                     onExploreInChat = { collision ->
-                                        pendingChatPrompt = "Let's explore this collision between \"${collision.itemATitle}\" and \"${collision.itemBTitle}\": ${collision.headline}. ${collision.synthesis} How can I turn this into something tangible?"
-                                        navController.navigate(ChatRoute)
+                                        openSeededChat(
+                                            prompt = "Let's explore this collision between \"${collision.itemATitle}\" and \"${collision.itemBTitle}\": ${collision.headline}. ${collision.synthesis} How can I turn this into something tangible?",
+                                            seedItemIds = listOf(collision.itemAId, collision.itemBId),
+                                            threadTitle = collision.headline.take(36)
+                                        )
                                     },
                                     onCreateProjectFromCollision = { collision ->
                                         viewModel.createProject(
@@ -754,6 +886,10 @@ private fun MemoryFlowAuthenticatedShell(
                                                 onConsumeInitialQuery = { pendingArchiveQuery = "" },
                                                 initialCategoryId = pendingArchiveCategoryId,
                                                 onConsumeInitialCategoryId = { pendingArchiveCategoryId = null },
+                                                initialEntity = pendingArchiveEntity,
+                                                onConsumeInitialEntity = { pendingArchiveEntity = null },
+                                                entityCatalog = entityCatalog,
+                                                onAskWorldAboutEntity = ::openEntityInChat,
                                                 initialOpenReview = pendingArchiveOpenReview,
                                                 onConsumeInitialOpenReview = { pendingArchiveOpenReview = false },
                                                 selectedItemId = effectiveItemId,
@@ -769,6 +905,9 @@ private fun MemoryFlowAuthenticatedShell(
                                                 .fillMaxHeight()
                                         ) {
                                             if (selectedItem != null) {
+                                                val selectedInsights by remember(selectedItem.id) {
+                                                    viewModel.observeItemInsights(selectedItem.id)
+                                                }.collectAsStateWithLifecycle(ItemDetailInsightsUiState())
                                                 ItemDetailScreen(
                                                     item = selectedItem,
                                                     allItems = allItems,
@@ -802,8 +941,11 @@ private fun MemoryFlowAuthenticatedShell(
                                                     },
                                                     onPinToProject = { proj, targetId -> viewModel.togglePinItemInProject(proj, targetId) },
                                                     onAskAboutItem = { target ->
-                                                        pendingChatPrompt = "Looking at \"${target.title}\" and everything else in my archive, what unexpected connections, next steps, or creative builds does it spark?"
-                                                        navController.navigate(ChatRoute)
+                                                        openSeededChat(
+                                                            prompt = "Looking at \"${target.title}\" and everything else in my archive, what unexpected connections, next steps, or creative builds does it spark?",
+                                                            seedItemIds = listOf(target.id),
+                                                            threadTitle = target.title.take(36)
+                                                        )
                                                     },
                                                     onConceptClick = { concept -> pendingArchiveQuery = concept.trim() },
                                                     smartCategories = allSmartCategories,
@@ -813,6 +955,9 @@ private fun MemoryFlowAuthenticatedShell(
                                                     onUpdateClassification = { target, cat, newName, intent, proj ->
                                                         viewModel.updateItemClassificationManual(target, cat, newName, intent, proj)
                                                     },
+                                                    insightsState = selectedInsights,
+                                                    onEntityClick = { entity -> pendingArchiveEntity = entity.trim() },
+                                                    onCompareInChat = ::openCompareMemoriesInChat,
                                                     showBackButton = false
                                                 )
                                             } else {
@@ -851,6 +996,10 @@ private fun MemoryFlowAuthenticatedShell(
                                         onConsumeInitialQuery = { pendingArchiveQuery = "" },
                                         initialCategoryId = pendingArchiveCategoryId,
                                         onConsumeInitialCategoryId = { pendingArchiveCategoryId = null },
+                                        initialEntity = pendingArchiveEntity,
+                                        onConsumeInitialEntity = { pendingArchiveEntity = null },
+                                        entityCatalog = entityCatalog,
+                                        onAskWorldAboutEntity = ::openEntityInChat,
                                         initialOpenReview = pendingArchiveOpenReview,
                                         onConsumeInitialOpenReview = { pendingArchiveOpenReview = false }
                                     )
@@ -865,8 +1014,6 @@ private fun MemoryFlowAuthenticatedShell(
                                     allItems = allItems,
                                     streamingState = chatStreamingState,
                                     semanticIndexStatus = semanticIndexStatus,
-                                    initialPrompt = pendingChatPrompt,
-                                    onConsumeInitialPrompt = { pendingChatPrompt = null },
                                     onBack = { navController.popBackStack() },
                                     onSendPrompt = { q, bmp -> viewModel.askWorld(q, attachedBitmap = bmp) },
                                     onStopGenerating = { viewModel.stopChatGeneration() },
@@ -953,6 +1100,9 @@ private fun MemoryFlowAuthenticatedShell(
                                 val route = entry.toRoute<ItemDetailRoute>()
                                 val itemId = route.itemId
                                 val item = allItems.firstOrNull { it.id == itemId }
+                                val itemInsights by remember(itemId) {
+                                    viewModel.observeItemInsights(itemId)
+                                }.collectAsStateWithLifecycle(ItemDetailInsightsUiState())
                                 ItemDetailScreen(
                                     item = item,
                                     allItems = allItems,
@@ -986,8 +1136,11 @@ private fun MemoryFlowAuthenticatedShell(
                                     },
                                     onPinToProject = { proj, targetId -> viewModel.togglePinItemInProject(proj, targetId) },
                                     onAskAboutItem = { target ->
-                                        pendingChatPrompt = "Looking at \"${target.title}\" and everything else in my archive, what unexpected connections, next steps, or creative builds does it spark?"
-                                        navController.navigate(ChatRoute)
+                                        openSeededChat(
+                                            prompt = "Looking at \"${target.title}\" and everything else in my archive, what unexpected connections, next steps, or creative builds does it spark?",
+                                            seedItemIds = listOf(target.id),
+                                            threadTitle = target.title.take(36)
+                                        )
                                     },
                                     onConceptClick = ::openArchiveForConcept,
                                     smartCategories = allSmartCategories,
@@ -996,7 +1149,10 @@ private fun MemoryFlowAuthenticatedShell(
                                     onDismissClassification = { target -> viewModel.dismissClassificationReview(target) },
                                     onUpdateClassification = { target, cat, newName, intent, proj ->
                                         viewModel.updateItemClassificationManual(target, cat, newName, intent, proj)
-                                    }
+                                    },
+                                    insightsState = itemInsights,
+                                    onEntityClick = ::openArchiveForEntity,
+                                    onCompareInChat = ::openCompareMemoriesInChat
                                 )
                             }
                         }

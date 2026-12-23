@@ -139,8 +139,6 @@ fun ChatWorldScreen(
     allItems: List<MemoryItem>,
     streamingState: ChatStreamingState,
     semanticIndexStatus: SemanticIndexStatus,
-    initialPrompt: String?,
-    onConsumeInitialPrompt: () -> Unit,
     onBack: () -> Unit,
     onSendPrompt: (String, Bitmap?) -> Unit,
     onStopGenerating: () -> Unit,
@@ -208,13 +206,6 @@ fun ChatWorldScreen(
             if (!spoken.isNullOrBlank()) {
                 onSendPrompt(spoken, null)
             }
-        }
-    }
-
-    LaunchedEffect(initialPrompt) {
-        if (!initialPrompt.isNullOrBlank()) {
-            onConsumeInitialPrompt()
-            onSendPrompt(initialPrompt, null)
         }
     }
 
@@ -1078,8 +1069,13 @@ private fun StreamingAssistantBubble(streamingState: ChatStreamingState) {
                                         tint = extColors.insightBannerFg,
                                         modifier = Modifier.size(14.dp)
                                     )
+                                    val groundingText = if (streamingState.totalArchiveCount > streamingState.groundedCount) {
+                                        "Searching ${streamingState.totalArchiveCount} memories • ${streamingState.groundedCount} loaded"
+                                    } else {
+                                        "Grounded in ${streamingState.groundedCount} memories"
+                                    }
                                     Text(
-                                        text = "Grounded in ${streamingState.groundedCount} memories",
+                                        text = groundingText,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = extColors.insightBannerFg
                                     )

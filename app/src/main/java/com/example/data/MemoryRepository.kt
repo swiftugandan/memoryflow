@@ -337,6 +337,52 @@ class MemoryRepository(private val db: FirebaseFirestore) {
         Unit
     }
 
+    /**
+     * Batch-writes locally discovered vector bridges onto previously unlinked memories (e.g. Keep imports).
+     * Strictly obeys `firestore.rules` (`relatedItemIds.size() <= 6`, `relatedBridges.size() <= 6`).
+     */
+    suspend fun batchUpdateLocalBridges(
+        patches: List<com.example.ai.LocalBridgePatch>
+    ): Result<Int> = safeRepoCall("batchUpdateLocalBridges", "users/items") {
+        val uid = requireUid()
+        val valid = patches.filter { it.itemId.isNotBlank() && it.relatedItemIds.isNotEmpty() }
+        if (valid.isEmpty()) return@safeRepoCall 0
+        var updated = 0
+        valid.chunked(400).forEach { chunk ->
+            val batch = db.batch()
+            val prepared = chunk.map { patch ->
+                val safeIds = patch.relatedItemIds.distinct().take(6)
+                val safeBridges = patch.relatedBridges.take(safeIds.size).map { it.take(140) }
+                val payload = mapOf(
+                    "relatedItemIds" to safeIds,
+                    "relatedBridges" to safeBridges,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                patch.itemId to payload
+            }
+            prepared.forEach { (itemId, payload) ->
+                batch.update(itemsCol(uid).document(itemId), payload)
+            }
+            try {
+                batch.commit().await()
+                updated += prepared.size
+            } catch (err: com.google.firebase.firestore.FirebaseFirestoreException) {
+                if (err.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.NOT_FOUND) {
+                    // A memory in this batch was concurrently deleted; apply remaining valid patches individually
+                    prepared.forEach { (itemId, payload) ->
+                        val ok = runCatching {
+                            itemsCol(uid).document(itemId).update(payload).await()
+                        }.isSuccess
+                        if (ok) updated++
+                    }
+                } else {
+                    throw err
+                }
+            }
+        }
+        updated
+    }
+
     suspend fun updateItemWhisper(itemId: String, whisper: String): Result<Unit> =
         safeRepoCall("updateItemWhisper", "items/$itemId") {
             val uid = requireUid()

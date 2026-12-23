@@ -86,6 +86,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Tune
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.ai.ItemDetailInsightsUiState
 import com.example.data.ClassificationState
 import com.example.data.ClusterColorToken
 import com.example.data.ClusterIconKey
@@ -97,7 +98,9 @@ import com.example.data.MemoryItem
 import com.example.data.ProjectLens
 import com.example.data.SmartCategory
 import com.example.ui.components.EditClassificationDialog
+import com.example.ui.components.EntityChipsRow
 import com.example.ui.components.MemoryItemThumb
+import com.example.ui.components.NeighborhoodSection
 import com.example.ui.components.clusterContainerAndContentColors
 import com.example.ui.components.clusterIconFor
 import com.example.ui.components.formatRelativeEra
@@ -140,6 +143,9 @@ fun ItemDetailScreen(
         intent: MemoryIntent?,
         linkProject: ProjectLens?
     ) -> Unit = { _, _, _, _, _ -> },
+    insightsState: ItemDetailInsightsUiState = ItemDetailInsightsUiState(),
+    onEntityClick: (String) -> Unit = {},
+    onCompareInChat: (MemoryItem, MemoryItem) -> Unit = { _, _ -> },
     showBackButton: Boolean = true
 ) {
     if (item == null) {
@@ -531,6 +537,13 @@ fun ItemDetailScreen(
                             }
                         }
                     }
+
+                    if (insightsState.entityChips.isNotEmpty()) {
+                        EntityChipsRow(
+                            entities = insightsState.entityChips,
+                            onEntityClick = onEntityClick
+                        )
+                    }
                 }
             }
 
@@ -740,7 +753,12 @@ fun ItemDetailScreen(
                         style = MaterialTheme.typography.titleLarge
                     )
 
-                    if (linkedProjects.isEmpty() && relatedPairs.isEmpty() && suggestedProject == null) {
+                    if (linkedProjects.isEmpty() &&
+                        relatedPairs.isEmpty() &&
+                        suggestedProject == null &&
+                        insightsState.neighborhood.isEmpty &&
+                        !insightsState.isIndexing
+                    ) {
                         Text(
                             text = "As you save more ideas and create projects, automatic semantic bridges appear here.",
                             style = MaterialTheme.typography.bodySmall,
@@ -869,6 +887,16 @@ fun ItemDetailScreen(
                                 }
                             }
                         }
+                    }
+
+                    if (!insightsState.neighborhood.isEmpty || insightsState.isIndexing) {
+                        Spacer(Modifier.height(4.dp))
+                        NeighborhoodSection(
+                            neighborhood = insightsState.neighborhood,
+                            isIndexing = insightsState.isIndexing,
+                            onOpenItem = onOpenRelatedItem,
+                            onCompareInChat = { neighbor -> onCompareInChat(item, neighbor) }
+                        )
                     }
 
                     Spacer(Modifier.height(4.dp))

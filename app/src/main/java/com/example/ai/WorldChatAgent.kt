@@ -48,8 +48,9 @@ private const val CHAT_PRIMARY_MODEL = "gemini-4-hydrogen"
 private const val CHAT_FALLBACK_MODEL = "gemini-3.5-flash-lite"
 private const val CHAT_PRIMARY_TIMEOUT_MS = 25_000L
 private const val CHAT_FALLBACK_TIMEOUT_MS = 35_000L
-private const val MAX_TOOL_HOPS = 2
-private const val DIGEST_CHAR_BUDGET = 6_500
+private const val MAX_TOOL_HOPS = 3
+private const val INITIAL_CHAT_CANDIDATES = 36
+private const val DIGEST_CHAR_BUDGET = 18_000
 private const val HISTORY_CHAR_BUDGET = 6_500
 
 private val CHAT_TRANSIENT_HTTP_REGEX = Regex("\\b(?:429|503|504)\\b")
@@ -80,7 +81,11 @@ private val PARTIAL_TRAILER_SUFFIX_REGEX = Regex(
 )
 
 sealed interface WorldChatEvent {
-    data class GroundedContext(val candidateCount: Int, val anchorCount: Int) : WorldChatEvent
+    data class GroundedContext(
+        val candidateCount: Int,
+        val anchorCount: Int,
+        val totalArchiveCount: Int = candidateCount
+    ) : WorldChatEvent
     data class Status(val label: String) : WorldChatEvent
     data class ToolActivity(val toolName: String, val summary: String) : WorldChatEvent
     data class TextDelta(val visibleText: String) : WorldChatEvent
@@ -104,7 +109,7 @@ class WorldChatAgent {
         description = "Search the user's entire MemoryFlow corpus by meaning and keywords (hybrid vector + lexical search) for saved links, notes, Keep notes, or images not in the pre-loaded digest.",
         parameters = mapOf(
             "query" to Schema.string("Concept, theme, metaphor, person, or keywords to search by meaning"),
-            "limit" to Schema.integer("Max results to return (1 to 8)")
+            "limit" to Schema.integer("Max results to return (1 to 12)")
         ),
         optionalParameters = listOf("limit")
     )
@@ -114,7 +119,7 @@ class WorldChatAgent {
         description = "Browse memories belonging to a specific theme or concept spotted in the Archive World Map.",
         parameters = mapOf(
             "concept" to Schema.string("Theme or concept name from the Archive World Map"),
-            "limit" to Schema.integer("Max results to return (1 to 8)")
+            "limit" to Schema.integer("Max results to return (1 to 12)")
         ),
         optionalParameters = listOf("limit")
     )
@@ -124,7 +129,7 @@ class WorldChatAgent {
         description = "Browse memories from a specific time period or era across the entire archive (e.g. '2024', 'oldest', 'last month', 'Mar 2025').",
         parameters = mapOf(
             "era_query" to Schema.string("Year, month/year, 'oldest', 'recent', 'last month', or 'last year'"),
-            "limit" to Schema.integer("Max results to return (1 to 8)")
+            "limit" to Schema.integer("Max results to return (1 to 12)")
         ),
         optionalParameters = listOf("limit")
     )
@@ -150,7 +155,7 @@ class WorldChatAgent {
         description = "Browse memories organized into a specific emergent Smart Cluster / Category spotted in the Archive World Map.",
         parameters = mapOf(
             "category" to Schema.string("Smart Category / Cluster name from the Archive World Map"),
-            "limit" to Schema.integer("Max results to return (1 to 8)")
+            "limit" to Schema.integer("Max results to return (1 to 12)")
         ),
         optionalParameters = listOf("limit")
     )
@@ -160,9 +165,31 @@ class WorldChatAgent {
         description = "Filter memories by functional intent type: inspiration, reference, idea, action (tasks/to-dos), or reflection.",
         parameters = mapOf(
             "intent" to Schema.string("Intent type: inspiration, reference, idea, action, or reflection"),
-            "limit" to Schema.integer("Max results to return (1 to 8)")
+            "limit" to Schema.integer("Max results to return (1 to 12)")
         ),
         optionalParameters = listOf("limit")
+    )
+
+    private val browseEntityDeclaration = FunctionDeclaration(
+        name = "browse_entity",
+        description = "Trace a specific person, book, brand, place, or tool across the entire archive, returning matching memories, which Smart Clusters it spans, and co-occurring entities.",
+        parameters = mapOf(
+            "entity" to Schema.string("Person, book, brand, place, or tool name to trace"),
+            "limit" to Schema.integer("Max results to return (1 to 12)")
+        ),
+        optionalParameters = listOf("limit")
+    )
+
+    private val findSimilarItemsDeclaration = FunctionDeclaration(
+        name = "find_similar_items",
+        description = "Walk the on-device semantic neighborhood graph from a memory (by Ref number or title) to find closely related saves, near-duplicates, or cross-domain echoes in other clusters.",
+        parameters = mapOf(
+            "ref" to Schema.integer("1-based Ref number of the source memory from the digest or tool results"),
+            "title_query" to Schema.string("Part of the source memory's title if Ref number is unknown"),
+            "mode" to Schema.string("Filter mode: 'similar' (closely related/duplicates), 'cross_domain' (echoes in other clusters/eras), or 'all'"),
+            "limit" to Schema.integer("Max neighbors to return (1 to 8)")
+        ),
+        optionalParameters = listOf("ref", "title_query", "mode", "limit")
     )
 
     private val agentTools = listOf(
@@ -172,6 +199,8 @@ class WorldChatAgent {
                 browseCategoryDeclaration,
                 browseIntentDeclaration,
                 browseConceptDeclaration,
+                browseEntityDeclaration,
+                findSimilarItemsDeclaration,
                 browseTimelineDeclaration,
                 readFullMemoryDeclaration,
                 inspectProjectDeclaration
@@ -204,14 +233,16 @@ class WorldChatAgent {
         smartCategories: List<SmartCategory> = emptyList(),
         itemVectors: Map<String, FloatArray> = emptyMap(),
         embedQuery: suspend (String) -> FloatArray? = { null },
-        attachedBitmap: Bitmap? = null
+        attachedBitmap: Bitmap? = null,
+        seedItemIds: List<String> = emptyList()
     ): Flow<WorldChatEvent> = flow {
         val allItemsById = archive.associateBy { it.id }
 
-        // 1. Collect sticky anchors from the most recent cited memories in this thread
-        val recentAnchors = threadHistory
+        // 1. Collect explicit Turn-0 seed anchors first, then sticky cited memories from recent turns
+        val historyAnchors = threadHistory
             .asReversed()
             .flatMap { it.citedItemIds }
+        val recentAnchors = (seedItemIds + historyAnchors)
             .distinct()
             .filter { it in allItemsById }
             .take(5)
@@ -229,17 +260,23 @@ class WorldChatAgent {
             queryVector = queryVector,
             itemVectors = itemVectors,
             anchoredItemIds = recentAnchors,
-            maxResults = 16
+            maxResults = INITIAL_CHAT_CANDIDATES
         )
 
         val semanticMode = queryVector != null && itemVectors.isNotEmpty()
-        emit(WorldChatEvent.GroundedContext(candidateCount = initialCandidates.size, anchorCount = recentAnchors.size))
+        emit(
+            WorldChatEvent.GroundedContext(
+                candidateCount = initialCandidates.size,
+                anchorCount = recentAnchors.size,
+                totalArchiveCount = archive.size
+            )
+        )
         emit(
             WorldChatEvent.Status(
                 if (semanticMode) {
-                    "Semantically grounding across ${archive.size} memories..."
+                    "Semantically searching ${archive.size} memories..."
                 } else {
-                    "Grounding in ${initialCandidates.size} memories..."
+                    "Scanning ${archive.size} memories..."
                 }
             )
         )
@@ -286,6 +323,7 @@ class WorldChatAgent {
                 embedQuery = embedQuery,
                 refTable = refTable,
                 accessedItemIds = accessedItemIds,
+                anchorCount = recentAnchors.size,
                 timeoutMs = CHAT_PRIMARY_TIMEOUT_MS,
                 onEvent = { emit(it) }
             )
@@ -347,6 +385,7 @@ class WorldChatAgent {
         embedQuery: suspend (String) -> FloatArray?,
         refTable: MutableList<MemoryItem>,
         accessedItemIds: MutableSet<String>,
+        anchorCount: Int,
         timeoutMs: Long,
         onEvent: suspend (WorldChatEvent) -> Unit
     ): String {
@@ -380,6 +419,7 @@ class WorldChatAgent {
                 break
             }
 
+            val prevRefCount = refTable.size
             val responseParts = pendingCalls.map { call ->
                 executeLocalTool(
                     call = call,
@@ -393,6 +433,15 @@ class WorldChatAgent {
                     onToolActivity = { summary ->
                         onEvent(WorldChatEvent.ToolActivity(call.name, summary))
                     }
+                )
+            }
+            if (refTable.size > prevRefCount) {
+                onEvent(
+                    WorldChatEvent.GroundedContext(
+                        candidateCount = refTable.size,
+                        anchorCount = anchorCount,
+                        totalArchiveCount = archive.size
+                    )
                 )
             }
             onEvent(WorldChatEvent.Status("Synthesizing findings..."))
@@ -470,7 +519,7 @@ class WorldChatAgent {
         val responseJson: JsonObject = when (call.name) {
             "semantic_search_archive", "search_archive" -> {
                 val query = call.args["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                val limit = (call.args["limit"]?.jsonPrimitive?.intOrNull ?: 6).coerceIn(1, 8)
+                val limit = (call.args["limit"]?.jsonPrimitive?.intOrNull ?: 8).coerceIn(1, 12)
                 onToolActivity("Searching by meaning for \"$query\"...")
                 val matches = if (query.isBlank()) {
                     emptyList()
@@ -494,7 +543,7 @@ class WorldChatAgent {
 
             "browse_category" -> {
                 val category = call.args["category"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                val limit = (call.args["limit"]?.jsonPrimitive?.intOrNull ?: 6).coerceIn(1, 8)
+                val limit = (call.args["limit"]?.jsonPrimitive?.intOrNull ?: 8).coerceIn(1, 12)
                 onToolActivity("Browsing cluster \"$category\"...")
                 val qVec = if (category.isNotBlank() && itemVectors.isNotEmpty()) embedQuery(category) else null
                 val matches = HybridMemoryRetriever.browseByCategory(
@@ -514,7 +563,7 @@ class WorldChatAgent {
 
             "browse_intent" -> {
                 val intent = call.args["intent"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                val limit = (call.args["limit"]?.jsonPrimitive?.intOrNull ?: 6).coerceIn(1, 8)
+                val limit = (call.args["limit"]?.jsonPrimitive?.intOrNull ?: 8).coerceIn(1, 12)
                 val resolvedIntent = HybridMemoryRetriever.resolveIntentQuery(intent)
                 onToolActivity("Filtering ${resolvedIntent?.label ?: intent} memories...")
                 val matches = HybridMemoryRetriever.browseByIntent(
@@ -531,7 +580,7 @@ class WorldChatAgent {
 
             "browse_concept" -> {
                 val concept = call.args["concept"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                val limit = (call.args["limit"]?.jsonPrimitive?.intOrNull ?: 6).coerceIn(1, 8)
+                val limit = (call.args["limit"]?.jsonPrimitive?.intOrNull ?: 8).coerceIn(1, 12)
                 onToolActivity("Browsing concept \"$concept\"...")
                 val qVec = if (concept.isNotBlank() && itemVectors.isNotEmpty()) embedQuery(concept) else null
                 val matches = HybridMemoryRetriever.browseByConcept(
@@ -548,9 +597,111 @@ class WorldChatAgent {
                 }
             }
 
+            "browse_entity" -> {
+                val entity = call.args["entity"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val limit = (call.args["limit"]?.jsonPrimitive?.intOrNull ?: 8).coerceIn(1, 12)
+                onToolActivity("Tracing \"$entity\" across your world...")
+                val qVec = if (entity.isNotBlank() && itemVectors.isNotEmpty()) embedQuery(entity) else null
+                val categoriesById = smartCategories.associateBy { it.id }
+                val res = EntityIndexEngine.browseEntityForAgent(
+                    entityQuery = entity,
+                    archive = archive,
+                    categoriesById = categoriesById,
+                    queryVector = qVec,
+                    itemVectors = itemVectors,
+                    limit = limit
+                )
+                buildJsonObject {
+                    put("entity", res.canonicalName.ifBlank { entity })
+                    put("total_mentions", res.totalMentions)
+                    if (res.spansClusters.isNotEmpty()) {
+                        put("spans_clusters", res.spansClusters.joinToString(", "))
+                    }
+                    if (res.coOccurringEntities.isNotEmpty()) {
+                        put("co_occurring_entities", res.coOccurringEntities.joinToString(", "))
+                    }
+                    put("count", res.matches.size)
+                    put("matches", buildMatchArray(res.matches, res.canonicalName.ifBlank { entity }))
+                }
+            }
+
+            "find_similar_items" -> {
+                val ref = call.args["ref"]?.jsonPrimitive?.intOrNull
+                val titleQuery = call.args["title_query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val mode = call.args["mode"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase() ?: "all"
+                val limit = (call.args["limit"]?.jsonPrimitive?.intOrNull ?: 6).coerceIn(1, 8)
+
+                val sourceItem = when {
+                    ref != null && ref > 0 -> refTable.getOrNull(ref - 1)
+                    titleQuery.isNotBlank() -> refTable.firstOrNull {
+                        it.title.contains(titleQuery, ignoreCase = true)
+                    } ?: archive.firstOrNull {
+                        it.title.contains(titleQuery, ignoreCase = true)
+                    }
+                    else -> null
+                }
+
+                if (sourceItem == null) {
+                    onToolActivity("Looking up neighboring memories...")
+                    buildJsonObject {
+                        put("error", "Could not resolve source memory from ref=$ref or title_query=\"$titleQuery\".")
+                    }
+                } else {
+                    val sourceRef = registerRef(sourceItem, refTable)
+                    accessedItemIds.add(sourceItem.id)
+                    onToolActivity("Finding echoes of \"${sourceItem.title.take(32)}\"...")
+                    val categoriesById = smartCategories.associateBy { it.id }
+                    val neighborhood = CorpusNeighborhoodEngine.computeForItem(
+                        source = sourceItem,
+                        archive = archive,
+                        itemVectors = itemVectors,
+                        excludedIds = emptySet(),
+                        categoriesById = categoriesById,
+                        maxDuplicates = 2,
+                        maxRelated = limit,
+                        maxEchoes = limit
+                    )
+                    val selectedNeighbors = when (mode) {
+                        "similar" -> (neighborhood.duplicates + neighborhood.related).take(limit)
+                        "cross_domain" -> neighborhood.echoes.take(limit)
+                        else -> (neighborhood.echoes.take(3) + neighborhood.related + neighborhood.duplicates)
+                            .distinctBy { it.item.id }
+                            .take(limit)
+                    }
+                    val neighborsJson = buildJsonArray {
+                        selectedNeighbors.forEach { neighbor ->
+                            val nRef = registerRef(neighbor.item, refTable)
+                            add(
+                                buildJsonObject {
+                                    put("ref", nRef)
+                                    put("title", neighbor.item.title)
+                                    put("tier", neighbor.tier.name.lowercase())
+                                    put("saved", formatEraWithMonth(neighbor.item.createdAt))
+                                    if (!neighbor.item.categoryName.isNullOrBlank()) {
+                                        put("cluster", neighbor.item.categoryName)
+                                    }
+                                    put("why_related", neighbor.rationale)
+                                    if (neighbor.item.aiSummary.isNotBlank()) {
+                                        put("summary", neighbor.item.aiSummary.take(220))
+                                    }
+                                }
+                            )
+                        }
+                    }
+                    buildJsonObject {
+                        put("source_ref", sourceRef)
+                        put("source_title", sourceItem.title)
+                        put("mode", mode)
+                        put("is_lexical_fallback", neighborhood.isDegradedLexical)
+                        put("count", selectedNeighbors.size)
+                        put("neighbors", neighborsJson)
+                    }
+                }
+            }
+
             "browse_timeline" -> {
                 val eraQuery = call.args["era_query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                val limit = (call.args["limit"]?.jsonPrimitive?.intOrNull ?: 6).coerceIn(1, 8)
+                val limit = (call.args["limit"]?.jsonPrimitive?.intOrNull ?: 8).coerceIn(1, 12)
                 onToolActivity("Browsing timeline \"$eraQuery\"...")
                 val matches = HybridMemoryRetriever.browseByTimeline(
                     eraQuery = eraQuery,
@@ -575,6 +726,13 @@ class WorldChatAgent {
                 } else {
                     accessedItemIds.add(item.id)
                     onToolActivity("Reading \"${item.title.take(36)}\"...")
+                    val byId = archive.associateBy { it.id }
+                    val linkedSummary = item.relatedItemIds.mapIndexedNotNull { idx, targetId ->
+                        val target = byId[targetId] ?: return@mapIndexedNotNull null
+                        val targetRef = registerRef(target, refTable)
+                        val bridge = item.relatedBridges.getOrNull(idx)?.takeIf { it.isNotBlank() }
+                        if (bridge != null) "[Ref $targetRef] ${target.title} ($bridge)" else "[Ref $targetRef] ${target.title}"
+                    }
                     buildJsonObject {
                         put("ref", ref)
                         put("title", item.title)
@@ -586,6 +744,8 @@ class WorldChatAgent {
                         if (!item.rawText.isNullOrBlank()) put("full_text", item.rawText.take(4500))
                         if (item.nuggets.isNotEmpty()) put("nuggets", item.nuggets.joinToString(" | "))
                         if (item.concepts.isNotEmpty()) put("concepts", item.concepts.joinToString(", "))
+                        if (item.entities.isNotEmpty()) put("entities", item.entities.joinToString(", "))
+                        if (linkedSummary.isNotEmpty()) put("linked_memories", linkedSummary.joinToString("; "))
                         if (!item.aestheticOrTone.isNullOrBlank()) put("vibe", item.aestheticOrTone)
                     }
                 }
@@ -693,7 +853,7 @@ class WorldChatAgent {
             - Ground your answer directly in the user's actual saved items. Weave their human-readable titles, eras, nuggets, and 'Why' Whispers naturally into clear, scannable Markdown (use **bold** for titles or key concepts and short bullet lists when comparing multiple ideas).
             - NEVER write raw IDs, [id=...], [Ref 1], (Ref 2), or bracketed reference numbers anywhere in your prose. Always refer to items solely by their human-readable titles.
             - Connect dots across multiple saves instead of merely listing items one by one. If the archive has a genuine gap, say so candidly while synthesizing what IS there.
-            - You have local full-corpus tools (`semantic_search_archive`, `browse_category`, `browse_intent`, `browse_concept`, `browse_timeline`, `read_full_memory`, `inspect_project`). Look at the Archive World Map below: if the user asks about a Smart Cluster, an intent type (such as Action / Tasks, Ideas, Reflections, References, Inspiration), a theme, or an era that isn't covered in the pre-loaded digest, call the appropriate tool(s) to pull it in before answering. If the pre-loaded digest already answers the question richly, respond immediately without unnecessary tool calls.
+            - You have local full-corpus tools (`semantic_search_archive`, `browse_category`, `browse_intent`, `browse_concept`, `browse_entity`, `find_similar_items`, `browse_timeline`, `read_full_memory`, `inspect_project`) covering all $totalArchiveSize memories. The pre-loaded digest below holds the top ${initialCandidates.size} candidates; whenever the user asks about a specific person/book/tool/brand/place call `browse_entity`, whenever they ask what else connects to or echoes a memory call `find_similar_items` (use `mode="cross_domain"` for surprising cross-cluster echoes), and whenever they ask about a Smart Cluster, intent type, concept, or era not deeply represented in the digest, proactively call the relevant tool before answering. If the pre-loaded digest already answers a focused question completely, respond immediately.
             - On the VERY LAST LINE of your response, append a compact machine-readable source line with the 1-based Ref numbers you genuinely used (for example: `[[SOURCES: 1, 4]]`).
             - ONLY when proposing a concrete buildable project or creative experiment, also append a single final line: `[[IDEA: Crisp Short Title | Concrete 2-sentence mini-blueprint inspired by the saves | tag1, tag2, tag3]]`.
 
@@ -701,7 +861,7 @@ class WorldChatAgent {
             $worldMap
             $categoryBlock
 
-            Pre-Loaded Semantic & Anchor Digest:
+            Pre-Loaded Semantic & Anchor Digest (${initialCandidates.size} of $totalArchiveSize memories):
             ${digest.ifBlank { "(Archive is currently empty)" }}
             $projectBlock
         """.trimIndent()
