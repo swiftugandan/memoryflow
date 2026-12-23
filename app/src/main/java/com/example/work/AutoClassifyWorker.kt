@@ -5,27 +5,22 @@ import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
-import com.example.R
-import com.example.ai.AutoClassificationAiService
+import com.example.app.appContainer
 import com.example.ai.EMBEDDER_MODEL_VERSION
 import com.example.ai.EmergentTaxonomyEngine
 import com.example.ai.HybridMemoryRetriever
 import com.example.ai.RawClusterBucket
-import com.example.core.ThemePreferences
 import com.example.core.ensureAppCheckInitializedForWorker
 import com.example.data.ClassificationState
 import com.example.data.ClusterColorToken
 import com.example.data.ClusterIconKey
 import com.example.data.ItemClassificationPatch
 import com.example.data.MemoryItem
-import com.example.data.MemoryRepository
 import com.example.data.SmartCategory
 import com.example.data.local.CachedMemoryEntity
-import com.example.data.local.SemanticCacheDatabase
 import com.example.data.local.VectorBlobCodec
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.first
@@ -60,11 +55,11 @@ class AutoClassifyWorker(
             else -> 0L
         }
 
-        val dbId = applicationContext.getString(R.string.firestore_database_id)
-        val repository = MemoryRepository(FirebaseFirestore.getInstance(dbId))
-        val clsAi = AutoClassificationAiService()
-        val dao = SemanticCacheDatabase.getInstance(applicationContext).semanticCacheDao()
-        val prefs = ThemePreferences(applicationContext)
+        val container = applicationContext.appContainer
+        val repository = container.memoryRepository
+        val clsAi = container.autoClassificationAiService
+        val dao = container.semanticCacheDao
+        val prefs = container.themePreferences
 
         try {
             val allItems = repository.fetchAllItemsPaginated(uid).getOrNull()

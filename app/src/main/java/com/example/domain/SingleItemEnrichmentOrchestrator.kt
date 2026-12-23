@@ -6,7 +6,6 @@ import com.example.ai.EmergentTaxonomyEngine
 import com.example.ai.EnrichedMemoryResult
 import com.example.ai.MemoryAiService
 import com.example.data.CaptureType
-import com.example.data.ClassificationState
 import com.example.data.ClusterColorToken
 import com.example.data.ClusterIconKey
 import com.example.data.EnrichmentStatus
@@ -84,7 +83,7 @@ sealed interface SingleEnrichmentOutcome {
 class SingleItemEnrichmentOrchestrator(
     private val repository: MemoryRepository,
     private val aiService: MemoryAiService,
-    private val urlExtractor: UrlMetadataExtractor = UrlMetadataExtractor(),
+    private val urlExtractor: UrlMetadataExtractor,
     private val dao: SemanticCacheDao? = null
 ) {
 

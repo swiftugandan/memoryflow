@@ -53,10 +53,32 @@ object EnrichmentScheduler {
     private const val LOCAL_BRIDGE_BACKFILL_WORK_NAME = "memoryflow_local_bridge_backfill"
     private const val AUTO_CLASSIFY_WORK_NAME = "memoryflow_auto_classify_archive"
     private const val WEEKLY_COLLISION_WORK_NAME = "memoryflow_weekly_collision_digest"
+    private const val PENDING_DELETE_WORK_NAME = "memoryflow_flush_pending_deletes"
 
     private fun networkConstraints(): Constraints = Constraints.Builder()
         .setRequiredNetworkType(NetworkType.CONNECTED)
         .build()
+
+    fun enqueuePendingDeleteFlush(context: Context, delaySeconds: Long = 6L) {
+        val builder = OneTimeWorkRequestBuilder<PendingDeleteWorker>()
+            .setConstraints(networkConstraints())
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
+            .addTag("pending_delete_flush")
+        if (delaySeconds > 0L) {
+            builder.setInitialDelay(delaySeconds, TimeUnit.SECONDS)
+        }
+        WorkManager.getInstance(context.applicationContext)
+            .enqueueUniqueWork(
+                PENDING_DELETE_WORK_NAME,
+                ExistingWorkPolicy.REPLACE,
+                builder.build()
+            )
+    }
+
+    fun cancelPendingDeleteFlush(context: Context) {
+        WorkManager.getInstance(context.applicationContext)
+            .cancelUniqueWork(PENDING_DELETE_WORK_NAME)
+    }
 
     fun enqueueItemEnrichment(
         context: Context,

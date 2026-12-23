@@ -1,5 +1,6 @@
 package com.example.ai
 
+import androidx.compose.runtime.Immutable
 import com.example.data.MemoryItem
 
 enum class SemanticIndexStage {
@@ -10,6 +11,7 @@ enum class SemanticIndexStage {
     DEGRADED_LEXICAL
 }
 
+@Immutable
 data class SemanticIndexStatus(
     val stage: SemanticIndexStage = SemanticIndexStage.IDLE,
     val totalCorpusCount: Int = 0,
@@ -22,6 +24,7 @@ data class SemanticIndexStatus(
         get() = indexedCount > 0 && stage != SemanticIndexStage.DEGRADED_LEXICAL
 }
 
+@Immutable
 data class HybridSearchHit(
     val item: MemoryItem,
     val rrfScore: Double,

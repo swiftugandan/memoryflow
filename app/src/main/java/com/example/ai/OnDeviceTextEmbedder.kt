@@ -6,7 +6,12 @@ import android.util.Log
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.text.textembedder.TextEmbedder
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -27,6 +32,7 @@ private const val MODEL_DOWNLOAD_URL =
     "https://storage.googleapis.com/mediapipe-models/text_embedder/universal_sentence_encoder/float32/1/universal_sentence_encoder.tflite"
 private const val MIN_VALID_MODEL_BYTES = 4_000_000L
 private const val MAX_VALID_MODEL_BYTES = 25_000_000L
+private const val IDLE_UNLOAD_TIMEOUT_MS = 180_000L
 
 /**
  * On-device neural text embedder backed by MediaPipe Tasks Text (`universal_sentence_encoder.tflite`).
@@ -45,6 +51,8 @@ class OnDeviceTextEmbedder(
 ) {
     private val initMutex = Mutex()
     private val embedLock = Any()
+    private val idleScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var idleUnloadJob: Job? = null
 
     @Volatile
     private var textEmbedder: TextEmbedder? = null
@@ -52,6 +60,24 @@ class OnDeviceTextEmbedder(
     private val queryCache = object : LinkedHashMap<String, FloatArray>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FloatArray>?): Boolean =
             size > 64
+    }
+
+    private fun touchActivity() {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = idleScope.launch {
+            delay(IDLE_UNLOAD_TIMEOUT_MS)
+            unloadInterpreter()
+        }
+    }
+
+    private fun unloadInterpreter() {
+        synchronized(embedLock) {
+            try {
+                textEmbedder?.close()
+            } catch (_: Exception) {
+            }
+            textEmbedder = null
+        }
     }
 
     private fun modelsDir(): File = File(appContext.filesDir, "models").apply {
@@ -122,6 +148,7 @@ class OnDeviceTextEmbedder(
                     .build()
                 textEmbedder = TextEmbedder.createFromOptions(appContext, options)
             }
+            touchActivity()
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce
@@ -137,67 +164,67 @@ class OnDeviceTextEmbedder(
     }
 
     private suspend fun downloadModelAtomically(targetFile: File, sidecarFile: File) = withContext(Dispatchers.IO) {
-        val tempFile = File(targetFile.parentFile, "$MODEL_FILE_NAME.tmp")
-        if (tempFile.exists()) tempFile.delete()
+        val tempFile = File.createTempFile("use_model_", ".tmp", targetFile.parentFile)
+        try {
+            val request = Request.Builder()
+                .url(MODEL_DOWNLOAD_URL)
+                .header("User-Agent", "MemoryFlow-Android/1.0")
+                .build()
 
-        val request = Request.Builder()
-            .url(MODEL_DOWNLOAD_URL)
-            .header("User-Agent", "MemoryFlow-Android/1.0")
-            .build()
+            val sha256 = MessageDigest.getInstance("SHA-256")
+            val md5 = MessageDigest.getInstance("MD5")
+            var expectedMd5Base64: String? = null
+            var totalBytes = 0L
 
-        val sha256 = MessageDigest.getInstance("SHA-256")
-        val md5 = MessageDigest.getInstance("MD5")
-        var expectedMd5Base64: String? = null
-        var totalBytes = 0L
-
-        httpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw IllegalStateException("Model download failed (HTTP ${response.code})")
-            }
-            expectedMd5Base64 = extractGcsMd5Header(response.headers("x-goog-hash"))
-            val body = response.body ?: throw IllegalStateException("Empty model response body")
-            body.byteStream().use { input ->
-                FileOutputStream(tempFile).use { output ->
-                    val buffer = ByteArray(16 * 1024)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        totalBytes += read
-                        if (totalBytes > MAX_VALID_MODEL_BYTES) {
-                            throw IllegalStateException("Model download exceeded maximum allowed size")
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("Model download failed (HTTP ${response.code})")
+                }
+                expectedMd5Base64 = extractGcsMd5Header(response.headers("x-goog-hash"))
+                val body = response.body ?: throw IllegalStateException("Empty model response body")
+                body.byteStream().use { input ->
+                    FileOutputStream(tempFile).use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            totalBytes += read
+                            if (totalBytes > MAX_VALID_MODEL_BYTES) {
+                                throw IllegalStateException("Model download exceeded maximum allowed size")
+                            }
+                            sha256.update(buffer, 0, read)
+                            md5.update(buffer, 0, read)
+                            output.write(buffer, 0, read)
                         }
-                        sha256.update(buffer, 0, read)
-                        md5.update(buffer, 0, read)
-                        output.write(buffer, 0, read)
+                        output.fd.sync()
                     }
-                    output.fd.sync()
                 }
             }
-        }
 
-        if (totalBytes < MIN_VALID_MODEL_BYTES) {
-            tempFile.delete()
-            throw IllegalStateException("Downloaded model file was incomplete ($totalBytes bytes)")
-        }
-        if (!hasValidTfliteMagic(tempFile)) {
-            tempFile.delete()
-            throw IllegalStateException("Downloaded model failed TFLite format header check")
-        }
-        if (!expectedMd5Base64.isNullOrBlank()) {
-            val actualMd5 = Base64.encodeToString(md5.digest(), Base64.NO_WRAP)
-            if (actualMd5 != expectedMd5Base64) {
-                tempFile.delete()
-                throw IllegalStateException("Downloaded model failed cryptographic digest verification")
+            if (totalBytes < MIN_VALID_MODEL_BYTES) {
+                throw IllegalStateException("Downloaded model file was incomplete ($totalBytes bytes)")
+            }
+            if (!hasValidTfliteMagic(tempFile)) {
+                throw IllegalStateException("Downloaded model failed TFLite format header check")
+            }
+            if (!expectedMd5Base64.isNullOrBlank()) {
+                val actualMd5 = Base64.encodeToString(md5.digest(), Base64.NO_WRAP)
+                if (actualMd5 != expectedMd5Base64) {
+                    throw IllegalStateException("Downloaded model failed cryptographic digest verification")
+                }
+            }
+
+            val verifiedSha256Hex = sha256.digest().joinToString("") { "%02x".format(it) }
+            if (targetFile.exists()) targetFile.delete()
+            if (!tempFile.renameTo(targetFile)) {
+                tempFile.copyTo(targetFile, overwrite = true)
+            }
+            sidecarFile.writeText(verifiedSha256Hex)
+        } finally {
+            if (tempFile.exists()) {
+                runCatching { tempFile.delete() }
             }
         }
-
-        val verifiedSha256Hex = sha256.digest().joinToString("") { "%02x".format(it) }
-        if (targetFile.exists()) targetFile.delete()
-        if (!tempFile.renameTo(targetFile)) {
-            tempFile.copyTo(targetFile, overwrite = true)
-            tempFile.delete()
-        }
-        sidecarFile.writeText(verifiedSha256Hex)
     }
 
     suspend fun embedText(text: String, useQueryCache: Boolean = false): FloatArray? {
@@ -211,10 +238,12 @@ class OnDeviceTextEmbedder(
         }
 
         val embedder = textEmbedder ?: return null
+        touchActivity()
         return withContext(Dispatchers.Default) {
             try {
                 val raw = synchronized(embedLock) {
-                    val result = embedder.embed(normalized)
+                    val active = textEmbedder ?: return@synchronized null
+                    val result = active.embed(normalized)
                     val first = result.embeddingResult().embeddings().firstOrNull()
                     first?.floatEmbedding()
                 } ?: return@withContext null
@@ -236,17 +265,17 @@ class OnDeviceTextEmbedder(
         }
     }
 
-    fun close() {
-        synchronized(embedLock) {
-            try {
-                textEmbedder?.close()
-            } catch (_: Exception) {
-            }
-            textEmbedder = null
-        }
+    fun clearQueryCache() {
         synchronized(queryCache) {
             queryCache.clear()
         }
+    }
+
+    fun close() {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = null
+        unloadInterpreter()
+        clearQueryCache()
     }
 
     companion object {

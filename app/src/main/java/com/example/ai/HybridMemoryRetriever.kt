@@ -94,7 +94,8 @@ object HybridMemoryRetriever {
         queryVector: FloatArray?,
         itemVectors: Map<String, FloatArray>,
         minCosineForSemanticOnly: Float = DEFAULT_MIN_COSINE_FOR_SEMANTIC_ONLY,
-        maxResults: Int = 100
+        maxResults: Int = 100,
+        ftsRankedIds: List<String> = emptyList()
     ): List<HybridSearchHit> {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
@@ -113,16 +114,39 @@ object HybridMemoryRetriever {
         val lexicalRankById = HashMap<String, Int>(lexicalRanked.size)
         lexicalRanked.forEachIndexed { idx, item -> lexicalRankById[item.id] = idx + 1 }
 
+        val byId = archive.associateBy { it.id }
+        val ftsRankById = HashMap<String, Int>(ftsRankedIds.size)
+        var ftsRankCounter = 1
+        for (ftsId in ftsRankedIds) {
+            if (ftsId in byId && ftsId !in ftsRankById) {
+                ftsRankById[ftsId] = ftsRankCounter++
+            }
+        }
+
         if (queryVector == null || queryVector.isEmpty() || itemVectors.isEmpty()) {
-            return lexicalRanked.take(maxResults).mapIndexed { idx, item ->
+            val candidateIds = linkedSetOf<String>()
+            lexicalRanked.forEach { candidateIds.add(it.id) }
+            ftsRankById.keys.forEach { candidateIds.add(it) }
+            return candidateIds.mapNotNull { id ->
+                val item = byId[id] ?: return@mapNotNull null
+                val lexRank = lexicalRankById[id]
+                val ftsRank = ftsRankById[id]
+                var rrf = 0.0
+                if (lexRank != null) {
+                    rrf += WEIGHT_LEXICAL / (RRF_K + lexRank)
+                }
+                if (ftsRank != null) {
+                    rrf += (WEIGHT_LEXICAL * 0.85) / (RRF_K + ftsRank)
+                }
+                if (item.title.contains(trimmed, ignoreCase = true)) rrf += 0.015
                 HybridSearchHit(
                     item = item,
-                    rrfScore = WEIGHT_LEXICAL / (RRF_K + idx + 1),
+                    rrfScore = rrf,
                     cosineSimilarity = null,
                     lexicalMatched = true,
                     isSemanticOnly = false
                 )
-            }
+            }.sortedByDescending { it.rrfScore }.take(maxResults)
         }
 
         // Dense cosine scan across all indexed corpus items
@@ -132,7 +156,7 @@ object HybridMemoryRetriever {
             val vec = itemVectors[item.id] ?: continue
             val cos = dotProduct(queryVector, vec)
             cosineById[item.id] = cos
-            if (cos >= minCosineForSemanticOnly || item.id in lexicalRankById) {
+            if (cos >= minCosineForSemanticOnly || item.id in lexicalRankById || item.id in ftsRankById) {
                 vectorScored.add(item to cos)
             }
         }
@@ -143,16 +167,17 @@ object HybridMemoryRetriever {
 
         val candidateIds = linkedSetOf<String>()
         lexicalRanked.forEach { candidateIds.add(it.id) }
+        ftsRankById.keys.forEach { candidateIds.add(it) }
         vectorScored.take(maxResults.coerceAtLeast(40)).forEach { (item, cos) ->
             if (cos >= minCosineForSemanticOnly) {
                 candidateIds.add(item.id)
             }
         }
 
-        val byId = archive.associateBy { it.id }
         val hits = candidateIds.mapNotNull { id ->
             val item = byId[id] ?: return@mapNotNull null
             val lexRank = lexicalRankById[id]
+            val ftsRank = ftsRankById[id]
             val vecRank = vectorRankById[id]
             val cos = cosineById[id]
 
@@ -164,11 +189,15 @@ object HybridMemoryRetriever {
             }
             if (lexRank != null) {
                 rrf += WEIGHT_LEXICAL / (RRF_K + lexRank)
-                // Exact title/whisper hit lift
-                if (item.title.contains(trimmed, ignoreCase = true)) rrf += 0.015
+            }
+            if (ftsRank != null) {
+                rrf += (WEIGHT_LEXICAL * 0.85) / (RRF_K + ftsRank)
+            }
+            val lexicalMatched = lexRank != null || ftsRank != null
+            if (lexicalMatched && item.title.contains(trimmed, ignoreCase = true)) {
+                rrf += 0.015
             }
 
-            val lexicalMatched = lexRank != null
             val isSemanticOnly = !lexicalMatched && (cos ?: 0f) >= minCosineForSemanticOnly
             HybridSearchHit(
                 item = item,

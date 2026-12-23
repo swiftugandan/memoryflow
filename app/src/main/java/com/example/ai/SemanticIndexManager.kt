@@ -5,9 +5,12 @@ import com.example.data.EnrichmentStatus
 import com.example.data.MemoryItem
 import com.example.data.MemoryRepository
 import com.example.data.local.CachedMemoryEntity
+import com.example.data.local.FtsQueryBuilder
 import com.example.data.local.MemoryEmbeddingEntity
 import com.example.data.local.SemanticCacheDao
 import com.example.data.local.VectorBlobCodec
+import com.example.domain.CorpusDeltaPlanner
+import com.example.domain.FirestoreItemSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -104,38 +107,56 @@ class SemanticIndexManager(
     }
 
     /**
-     * Called whenever the live Firestore 500-item snapshot emits.
-     * Merges live updates with any older cached items beyond #500, persists to Room,
-     * triggers full-corpus backfill once if >= 450 items exist, and kicks off incremental embedding.
+     * Applies window-safe Firestore [documentChanges] into Room (`O(changed)` writes instead of
+     * rewriting all 500 rows on every edit) while preserving older memories evicted past the
+     * top-500 live window.
      */
-    fun onLiveItemsSnapshot(liveItems: List<MemoryItem>) {
+    fun onLiveItemsDelta(snapshot: FirestoreItemSnapshot) {
         scope.launch(Dispatchers.IO) {
             try {
-                // Persist fresh live items into Room cache
-                if (liveItems.isNotEmpty()) {
-                    val entities = liveItems.map { CachedMemoryEntity.fromMemoryItem(userId, it) }
-                    entities.chunked(200).forEach { dao.upsertCachedMemories(it) }
+                val liveItems = snapshot.items
+
+                val existingCached = dao.getCachedMemories(userId)
+                val existingById = existingCached.associateBy { it.itemId }
+
+                // Persist ONLY genuinely new or modified live documents into Room
+                // (avoids 500 redundant SQLite writes + FTS4 trigger churn when the listener re-attaches after backgrounding)
+                if (snapshot.addedOrModified.isNotEmpty()) {
+                    val incomingEntities = snapshot.addedOrModified.map { CachedMemoryEntity.fromMemoryItem(userId, it) }
+                    val changedEntities = filterChangedEntities(incomingEntities, existingById)
+                    if (changedEntities.isNotEmpty()) {
+                        changedEntities.chunked(200).forEach { dao.upsertCachedMemories(it) }
+                    }
                 }
 
-                // Merge live items with older cached items (> 500) so deletions reflect cleanly everywhere
-                val liveIds = liveItems.map { it.id }.toSet()
-                val oldestLiveMs = liveItems.minOfOrNull { it.createdAt?.toDate()?.time ?: Long.MAX_VALUE } ?: Long.MAX_VALUE
-                val olderCached = if (liveItems.size >= 450) {
-                    dao.getCachedMemories(userId)
-                        .filter { it.itemId !in liveIds && it.createdAtEpochMs < oldestLiveMs }
-                        .map { it.toMemoryItem() }
-                } else {
-                    // When the live snapshot fits the entire archive (<450 items), reconcile stale Room rows
-                    // so items deleted on another device never flash back on next cold start.
-                    val staleIds = dao.getCachedMemories(userId)
-                        .map { it.itemId }
-                        .filter { it !in liveIds }
-                    staleIds.forEach { staleId ->
+                val safeDeletions = CorpusDeltaPlanner.computeWindowSafeDeletions(
+                    liveItems = liveItems,
+                    removedDocs = snapshot.removedDocs,
+                    cachedItemIds = existingById.keys
+                )
+                if (safeDeletions.isNotEmpty()) {
+                    var vectorsPruned = false
+                    safeDeletions.forEach { staleId ->
                         dao.deleteCachedMemory(userId, staleId)
                         dao.deleteEmbedding(userId, staleId)
-                        vectorMap.remove(staleId)
+                        if (vectorMap.remove(staleId) != null) vectorsPruned = true
                         hashMap.remove(staleId)
                     }
+                    if (vectorsPruned) bumpVectorsVersion()
+                }
+
+                // Merge live items with older cached items (> 500) so full corpus stays visible
+                val liveIds = liveItems.map { it.id }.toSet()
+                val oldestLiveMs = liveItems.minOfOrNull { it.createdAt?.toDate()?.time ?: Long.MAX_VALUE } ?: Long.MAX_VALUE
+                val olderCached = if (liveItems.size >= CorpusDeltaPlanner.FULL_WINDOW_THRESHOLD) {
+                    existingCached
+                        .filter {
+                            it.itemId !in liveIds &&
+                                it.itemId !in safeDeletions &&
+                                it.createdAtEpochMs < oldestLiveMs
+                        }
+                        .map { it.toMemoryItem() }
+                } else {
                     emptyList()
                 }
 
@@ -146,8 +167,7 @@ class SemanticIndexManager(
                 _fullCorpus.value = merged
                 updateStatusSnapshot(merged)
 
-                // If user has >= 450 items in the live window, trigger one-time paginated backfill for older items
-                if (liveItems.size >= 450 && !hasCompletedBackfill && backfillJob?.isActive != true) {
+                if (liveItems.size >= CorpusDeltaPlanner.FULL_WINDOW_THRESHOLD && !hasCompletedBackfill && backfillJob?.isActive != true) {
                     launchPaginatedBackfill()
                 }
 
@@ -155,9 +175,22 @@ class SemanticIndexManager(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
-                Log.w(INDEX_TAG, "Failed processing live corpus snapshot", e)
+                Log.w(INDEX_TAG, "Failed processing live corpus delta", e)
             }
         }
+    }
+
+    /**
+     * Compatibility overload for callers passing a full live list without documentChanges.
+     */
+    fun onLiveItemsSnapshot(liveItems: List<MemoryItem>) {
+        onLiveItemsDelta(
+            FirestoreItemSnapshot(
+                items = liveItems,
+                addedOrModified = liveItems,
+                removedDocs = emptyList()
+            )
+        )
     }
 
     fun onItemDeleted(itemId: String) {
@@ -413,16 +446,26 @@ class SemanticIndexManager(
         return embedder.embedText(query, useQueryCache = true)
     }
 
+    suspend fun searchFtsIds(query: String, limit: Int = 80): List<String> {
+        val ftsQuery = FtsQueryBuilder.buildMatchQuery(query) ?: return emptyList()
+        return withContext(Dispatchers.IO) {
+            runCatching { dao.searchCachedMemoryIdsFts(userId, ftsQuery, limit) }
+                .getOrDefault(emptyList())
+        }
+    }
+
     suspend fun clearLocalCacheForUser() {
         indexingJob?.cancel()
         backfillJob?.cancel()
         vectorMap.clear()
         hashMap.clear()
+        embedder.clearQueryCache()
         bumpVectorsVersion()
         withContext(Dispatchers.IO) {
             try {
                 dao.clearCachedMemoriesForUser(userId)
                 dao.clearEmbeddingsForUser(userId)
+                dao.clearPendingDeletesForUser(userId)
             } catch (_: Exception) {
             }
         }
@@ -431,7 +474,7 @@ class SemanticIndexManager(
     fun close() {
         indexingJob?.cancel()
         backfillJob?.cancel()
-        embedder.close()
+        embedder.clearQueryCache()
     }
 
     private fun updateStatusSnapshot(
@@ -462,6 +505,21 @@ class SemanticIndexManager(
                 topThemes = themes,
                 errorMessage = if (resolvedStage == SemanticIndexStage.READY) null else errorOverride ?: prev.errorMessage
             )
+        }
+    }
+
+    companion object {
+        /**
+         * Returns only incoming Room entities that are new or differ from the already-persisted
+         * snapshot so listener re-attachments (e.g., returning from background) skip unchanged rows.
+         */
+        fun filterChangedEntities(
+            incoming: List<CachedMemoryEntity>,
+            existingById: Map<String, CachedMemoryEntity>
+        ): List<CachedMemoryEntity> {
+            return incoming.filter { candidate ->
+                existingById[candidate.itemId] != candidate
+            }
         }
     }
 }

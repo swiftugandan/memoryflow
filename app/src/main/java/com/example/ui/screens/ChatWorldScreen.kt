@@ -18,8 +18,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -47,45 +45,29 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
-import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.AddComment
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteSweep
-import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Forum
-import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.TravelExplore
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -98,8 +80,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -112,20 +92,22 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.ai.CitationFormatter
-import com.example.ai.SemanticIndexStage
 import com.example.ai.SemanticIndexStatus
 import com.example.data.ChatThreadSummary
-import com.example.data.CoverStyle
 import com.example.data.ImageHelper
 import com.example.data.MemoryItem
 import com.example.data.UiState
 import com.example.data.WorldChatMessage
 import com.example.ui.ChatStreamingState
 import com.example.ui.components.BrandInfinityEmblem
-import com.example.ui.components.MarkdownText
-import com.example.ui.components.ProjectCoverGraphic
 import com.example.ui.components.SemanticIndexOverviewDialog
 import com.example.ui.components.SemanticStatusPill
+import com.example.ui.screens.chat.ChatThreadsModalSheet
+import com.example.ui.screens.chat.ClearChatConfirmDialog
+import com.example.ui.screens.chat.ModelSynthesisBubble
+import com.example.ui.screens.chat.RenameThreadDialog
+import com.example.ui.screens.chat.StreamingAssistantBubble
+import com.example.ui.screens.chat.UserChatBubble
 import com.example.ui.theme.LocalMemoryFlowColors
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -790,625 +772,50 @@ fun ChatWorldScreen(
     }
 
     if (showThreadsSheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        val filteredThreads = remember(threads, threadSearchQuery) {
-            val q = threadSearchQuery.trim().lowercase()
-            if (q.isEmpty()) threads else threads.filter {
-                it.title.lowercase().contains(q) || it.lastMessagePreview.lowercase().contains(q)
-            }
-        }
-        ModalBottomSheet(
-            onDismissRequest = { showThreadsSheet = false },
-            sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.surface
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Conversations",
-                        style = MaterialTheme.typography.titleLarge,
-                        modifier = Modifier.weight(1f)
-                    )
-                    FilledTonalButton(
-                        onClick = {
-                            showThreadsSheet = false
-                            onNewThread()
-                        },
-                        modifier = Modifier.testTag("chat_sheet_new_thread")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.AddComment,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("New Chat")
-                    }
-                }
-                OutlinedTextField(
-                    value = threadSearchQuery,
-                    onValueChange = { threadSearchQuery = it },
-                    placeholder = { Text(stringResource(R.string.hint_search_threads)) },
-                    leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
-                    trailingIcon = if (threadSearchQuery.isNotEmpty()) {
-                        {
-                            IconButton(onClick = { threadSearchQuery = "" }) {
-                                Icon(Icons.Outlined.Close, contentDescription = "Clear")
-                            }
-                        }
-                    } else null,
-                    singleLine = true,
-                    shape = RoundedCornerShape(20.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("chat_threads_search_input")
-                )
-                HorizontalDivider()
-                filteredThreads.take(15).forEach { thread ->
-                    val isSelected = thread.threadId == activeThreadId
-                    Surface(
-                        onClick = {
-                            showThreadsSheet = false
-                            onSelectThread(thread.threadId)
-                        },
-                        shape = RoundedCornerShape(16.dp),
-                        color = if (isSelected) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                        } else {
-                            extColors.softSurface
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    if (thread.pinned) {
-                                        Icon(
-                                            imageVector = Icons.Filled.PushPin,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
-                                    Text(
-                                        text = thread.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                if (thread.lastMessagePreview.isNotBlank()) {
-                                    Text(
-                                        text = "${thread.messageCount} msgs • ${thread.lastMessagePreview}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            IconButton(
-                                onClick = {
-                                    onUpdateThreadMeta(thread.threadId, thread.customTitle, !thread.pinned)
-                                },
-                                modifier = Modifier.testTag("chat_pin_thread_${thread.threadId}")
-                            ) {
-                                Icon(
-                                    imageVector = if (thread.pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
-                                    contentDescription = if (thread.pinned) {
-                                        stringResource(R.string.cd_unpin_thread)
-                                    } else {
-                                        stringResource(R.string.cd_pin_thread)
-                                    },
-                                    tint = if (thread.pinned) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            IconButton(
-                                onClick = { renamingThread = thread },
-                                modifier = Modifier.testTag("chat_rename_thread_${thread.threadId}")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Edit,
-                                    contentDescription = stringResource(R.string.cd_rename_thread),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            if (isSelected) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Check,
-                                    contentDescription = "Active thread",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier
-                                        .padding(end = 6.dp)
-                                        .size(18.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-            }
-        }
+        ChatThreadsModalSheet(
+            threads = threads,
+            activeThreadId = activeThreadId,
+            searchQuery = threadSearchQuery,
+            onSearchQueryChange = { threadSearchQuery = it },
+            onDismiss = { showThreadsSheet = false },
+            onNewThread = {
+                showThreadsSheet = false
+                onNewThread()
+            },
+            onSelectThread = { threadId ->
+                showThreadsSheet = false
+                onSelectThread(threadId)
+            },
+            onTogglePin = { thread ->
+                onUpdateThreadMeta(thread.threadId, thread.customTitle, !thread.pinned)
+            },
+            onRequestRename = { thread -> renamingThread = thread }
+        )
     }
 
     val threadToRename = renamingThread
     if (threadToRename != null) {
-        var draftName by remember(threadToRename.threadId) { mutableStateOf(threadToRename.title) }
-        AlertDialog(
-            onDismissRequest = { renamingThread = null },
-            title = { Text(stringResource(R.string.title_rename_thread)) },
-            text = {
-                OutlinedTextField(
-                    value = draftName,
-                    onValueChange = { draftName = it },
-                    label = { Text(stringResource(R.string.label_thread_name)) },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("chat_rename_thread_input")
+        RenameThreadDialog(
+            thread = threadToRename,
+            onDismiss = { renamingThread = null },
+            onSave = { newName ->
+                onUpdateThreadMeta(
+                    threadToRename.threadId,
+                    newName,
+                    threadToRename.pinned
                 )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onUpdateThreadMeta(
-                            threadToRename.threadId,
-                            draftName.trim().takeIf { it.isNotEmpty() },
-                            threadToRename.pinned
-                        )
-                        renamingThread = null
-                    },
-                    enabled = draftName.isNotBlank()
-                ) {
-                    Text(stringResource(R.string.action_save))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { renamingThread = null }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
+                renamingThread = null
             }
         )
     }
 
     if (showClearConfirm) {
-        AlertDialog(
-            onDismissRequest = { showClearConfirm = false },
-            title = { Text("Clear this conversation?") },
-            text = { Text("This deletes the messages in this thread. Your other threads, saved memories, and projects remain untouched.") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showClearConfirm = false
-                        onClearChat()
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError
-                    )
-                ) {
-                    Text("Clear")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showClearConfirm = false }) { Text("Cancel") }
+        ClearChatConfirmDialog(
+            onDismiss = { showClearConfirm = false },
+            onConfirm = {
+                showClearConfirm = false
+                onClearChat()
             }
         )
-    }
-}
-
-@Composable
-private fun StreamingAssistantBubble(streamingState: ChatStreamingState) {
-    val extColors = LocalMemoryFlowColors.current
-    Row(
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("chat_streaming_bubble")
-    ) {
-        Box(
-            modifier = Modifier
-                .padding(top = 4.dp)
-                .size(30.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surface),
-            contentAlignment = Alignment.Center
-        ) {
-            BrandInfinityEmblem(size = 22.dp)
-        }
-
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 1.dp,
-            modifier = Modifier.weight(1f)
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                // Grounding & AgentX tool activity trace
-                if (streamingState.groundedCount > 0 || streamingState.toolSteps.isNotEmpty() || streamingState.statusLabel != null) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (streamingState.groundedCount > 0) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = extColors.insightBannerBg
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.TravelExplore,
-                                        contentDescription = null,
-                                        tint = extColors.insightBannerFg,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    val groundingText = if (streamingState.totalArchiveCount > streamingState.groundedCount) {
-                                        "Searching ${streamingState.totalArchiveCount} memories • ${streamingState.groundedCount} loaded"
-                                    } else {
-                                        "Grounded in ${streamingState.groundedCount} memories"
-                                    }
-                                    Text(
-                                        text = groundingText,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = extColors.insightBannerFg
-                                    )
-                                }
-                            }
-                        }
-
-                        streamingState.toolSteps.forEach { step ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = step,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
-                        if (!streamingState.statusLabel.isNullOrBlank() && streamingState.partialReply.isBlank()) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
-                                    strokeWidth = 2.dp
-                                )
-                                Text(
-                                    text = streamingState.statusLabel,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (streamingState.partialReply.isNotBlank()) {
-                    MarkdownText(
-                        markdown = streamingState.partialReply,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(12.dp),
-                            strokeWidth = 1.8.dp
-                        )
-                        Text(
-                            text = "Streaming...",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun UserChatBubble(text: String) {
-    val extColors = LocalMemoryFlowColors.current
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.End
-    ) {
-        Surface(
-            shape = RoundedCornerShape(
-                topStart = 20.dp,
-                topEnd = 20.dp,
-                bottomStart = 20.dp,
-                bottomEnd = 6.dp
-            ),
-            color = extColors.userChatBubbleBg,
-            modifier = Modifier.widthIn(max = 310.dp)
-        ) {
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodyMedium,
-                color = extColors.userChatBubbleFg,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ModelSynthesisBubble(
-    message: WorldChatMessage,
-    itemsById: Map<String, MemoryItem>,
-    showRegenerate: Boolean,
-    onCopy: (String) -> Unit,
-    onRegenerate: () -> Unit,
-    onOpenItem: (String) -> Unit,
-    onStartProjectFromIdea: (title: String, body: String) -> Unit
-) {
-    val extColors = LocalMemoryFlowColors.current
-    val displayReply = remember(message.id, message.text, itemsById) {
-        CitationFormatter.cleanProse(message.text, itemsById)
-    }
-    val displayIdeaTitle = remember(message.id, message.ideaTitle, itemsById) {
-        message.ideaTitle?.let { CitationFormatter.cleanProse(it, itemsById) }?.takeIf { it.isNotBlank() }
-    }
-    val displayIdeaBody = remember(message.id, message.ideaBody, itemsById) {
-        message.ideaBody?.let { CitationFormatter.cleanProse(it, itemsById) }?.takeIf { it.isNotBlank() }
-    }
-
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Row(
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .padding(top = 4.dp)
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surface),
-                contentAlignment = Alignment.Center
-            ) {
-                BrandInfinityEmblem(size = 22.dp)
-            }
-
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 1.dp,
-                modifier = Modifier.weight(1f)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    MarkdownText(
-                        markdown = displayReply,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-
-                    // Rich Synthesized Idea Card
-                    if (!displayIdeaTitle.isNullOrBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = extColors.softSurface,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(104.dp)
-                                ) {
-                                    ProjectCoverGraphic(
-                                        coverStyle = CoverStyle.SUNSET,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(
-                                                Brush.verticalGradient(
-                                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.45f))
-                                                )
-                                            )
-                                    )
-                                    Text(
-                                        text = displayIdeaTitle,
-                                        style = MaterialTheme.typography.titleLarge,
-                                        color = Color.White,
-                                        modifier = Modifier
-                                            .align(Alignment.BottomStart)
-                                            .padding(14.dp)
-                                    )
-                                }
-
-                                Column(
-                                    modifier = Modifier.padding(
-                                        start = 14.dp,
-                                        end = 14.dp,
-                                        bottom = 14.dp
-                                    ),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    if (!displayIdeaBody.isNullOrBlank()) {
-                                        Text(
-                                            text = displayIdeaBody,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-
-                                    if (message.ideaTags.isNotEmpty()) {
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            message.ideaTags.forEach { tag ->
-                                                Surface(
-                                                    shape = RoundedCornerShape(10.dp),
-                                                    color = MaterialTheme.colorScheme.surface
-                                                ) {
-                                                    Text(
-                                                        text = tag,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    OutlinedButton(
-                                        onClick = {
-                                            onStartProjectFromIdea(
-                                                displayIdeaTitle,
-                                                displayIdeaBody.orEmpty().ifBlank { displayReply }
-                                            )
-                                        },
-                                        shape = RoundedCornerShape(18.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text("Save as Project Lens")
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Cited memories
-                    val cited = message.citedItemIds.mapNotNull { itemsById[it] }
-                    if (cited.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "Grounded in ${cited.size} save${if (cited.size == 1) "" else "s"}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                cited.forEach { item ->
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = extColors.insightBannerBg,
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .clickable { onOpenItem(item.id) }
-                                    ) {
-                                        Text(
-                                            text = item.title,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = extColors.insightBannerFg,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Message utility actions (Copy, Regenerate, Save as Project)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = { onCopy(displayReply) },
-                            modifier = Modifier.testTag("chat_copy_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.ContentCopy,
-                                contentDescription = "Copy reply",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        if (displayIdeaTitle.isNullOrBlank()) {
-                            IconButton(
-                                onClick = {
-                                    val derivedTitle = displayReply
-                                        .lines()
-                                        .firstOrNull { it.isNotBlank() }
-                                        ?.replace(Regex("""^[#*\-\s]+"""), "")
-                                        ?.take(60)
-                                        .orEmpty()
-                                        .ifBlank { "Synthesized Idea" }
-                                    onStartProjectFromIdea(derivedTitle, displayReply)
-                                },
-                                modifier = Modifier.testTag("chat_save_as_project_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.CreateNewFolder,
-                                    contentDescription = "Save reply as Project Lens",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                        if (showRegenerate) {
-                            IconButton(
-                                onClick = onRegenerate,
-                                modifier = Modifier.testTag("chat_regenerate_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Refresh,
-                                    contentDescription = "Regenerate reply",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }

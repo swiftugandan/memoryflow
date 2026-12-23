@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.net.Uri
+import com.example.core.HtmlTextCleaner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Dns
@@ -108,37 +109,7 @@ class UrlMetadataExtractor(
             .let(::cleanHtmlText)
     }
 
-    internal fun cleanHtmlText(input: String): String {
-        val withNamed = input
-            .replace("&amp;", "&")
-            .replace("&quot;", "\"")
-            .replace("&#39;", "'")
-            .replace("&apos;", "'")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&nbsp;", " ")
-            .replace("&mdash;", "—")
-            .replace("&ndash;", "–")
-            .replace("&rsquo;", "’")
-            .replace("&lsquo;", "‘")
-            .replace("&rdquo;", "”")
-            .replace("&ldquo;", "“")
-            .replace("&hellip;", "…")
-        val withNumeric = NUMERIC_ENTITY_REGEX.replace(withNamed) { match ->
-            val raw = match.groupValues[1]
-            val codePoint = if (raw.startsWith("x", ignoreCase = true)) {
-                raw.drop(1).toIntOrNull(16)
-            } else {
-                raw.toIntOrNull(10)
-            }
-            if (codePoint != null && codePoint in 32..0x10FFFF) {
-                runCatching { String(Character.toChars(codePoint)) }.getOrDefault(" ")
-            } else {
-                " "
-            }
-        }
-        return withNumeric.replace(WHITESPACE_REGEX, " ").trim()
-    }
+    internal fun cleanHtmlText(input: String): String = HtmlTextCleaner.clean(input)
 
     private fun resolveImageUrl(baseUrl: String, candidate: String?): String? {
         val raw = candidate?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -169,8 +140,6 @@ class UrlMetadataExtractor(
             setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
         )
         private val TAG_REGEX = Regex("""<[^>]+>""")
-        private val NUMERIC_ENTITY_REGEX = Regex("""&#(x[0-9a-fA-F]+|[0-9]+);""")
-        private val WHITESPACE_REGEX = Regex("""\s+""")
 
         fun buildSafeHttpClient(): OkHttpClient {
             val publicOnlyDns = object : Dns {

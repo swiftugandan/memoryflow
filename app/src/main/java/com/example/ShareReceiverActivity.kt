@@ -54,9 +54,9 @@ import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.auth.authStateFlow
 import com.example.auth.onGoogleSignInClicked
-import com.example.core.ThemePreferences
 import com.example.core.configureAppCheck
 import com.example.data.CaptureType
+import com.example.app.appContainer
 import com.example.data.DocumentExtractor
 import com.example.data.EnrichmentStatus
 import com.example.data.HighResImageStore
@@ -70,7 +70,6 @@ import com.example.ui.theme.ThemeMode
 import com.example.work.EnrichmentScheduler
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.launch
 
 class ShareReceiverActivity : ComponentActivity() {
@@ -93,9 +92,9 @@ class ShareReceiverActivity : ComponentActivity() {
             else -> CaptureType.TEXT
         }
 
-        val themePrefs = ThemePreferences(applicationContext)
-        val databaseId = getString(R.string.firestore_database_id)
-        val repository = MemoryRepository(FirebaseFirestore.getInstance(databaseId))
+        val container = applicationContext.appContainer
+        val themePrefs = container.themePreferences
+        val repository = container.memoryRepository
 
         setContent {
             val themeMode by themePrefs.themeModeFlow.collectAsStateWithLifecycle(initialValue = ThemeMode.SYSTEM)
@@ -122,15 +121,16 @@ class ShareReceiverActivity : ComponentActivity() {
                                 onClick = {}
                             )
                     ) {
-                        if (currentUser == null) {
+                        val activeUser = currentUser
+                        val activeFileUri = sharedAudioUri ?: sharedDocumentUri
+                        if (activeUser == null) {
                             ShareSignInPrompt(onCancel = { finish() })
-                        } else if (sharedDocumentUri != null || sharedAudioUri != null) {
+                        } else if (activeFileUri != null) {
                             var isSaving by remember { mutableStateOf(false) }
                             val uiScope = rememberCoroutineScope()
                             val isAudio = sharedAudioUri != null
-                            val activeUri = sharedAudioUri ?: sharedDocumentUri!!
-                            val displayName = remember(activeUri) {
-                                resolveDisplayName(activeUri, isAudio)
+                            val displayName = remember(activeFileUri) {
+                                resolveDisplayName(activeFileUri, isAudio)
                             }
 
                             SharedFileQuickCaptureSheet(
@@ -144,7 +144,7 @@ class ShareReceiverActivity : ComponentActivity() {
                                         val saved = if (isAudio) {
                                             saveAudioAndScheduleEnrichment(
                                                 repository = repository,
-                                                uri = activeUri,
+                                                uri = activeFileUri,
                                                 mimeType = sharedAudioMime,
                                                 displayName = displayName,
                                                 whisper = whisper
@@ -152,8 +152,8 @@ class ShareReceiverActivity : ComponentActivity() {
                                         } else {
                                             saveDocumentAndScheduleEnrichment(
                                                 repository = repository,
-                                                userId = currentUser!!.uid,
-                                                uri = activeUri,
+                                                userId = activeUser.uid,
+                                                uri = activeFileUri,
                                                 whisper = whisper
                                             )
                                         }
@@ -222,7 +222,7 @@ class ShareReceiverActivity : ComponentActivity() {
                                     uiScope.launch {
                                         val saved = saveImageAndScheduleEnrichment(
                                             repository = repository,
-                                            userId = currentUser!!.uid,
+                                            userId = activeUser.uid,
                                             uri = uri,
                                             whisper = whisper,
                                             sourceLabel = if (sourceLabel == "Camera") "Camera" else "Shared Image"
@@ -251,7 +251,7 @@ class ShareReceiverActivity : ComponentActivity() {
                                         uris.take(MAX_SHARED_IMAGES).forEach { uri ->
                                             val res = saveImageAndScheduleEnrichment(
                                                 repository = repository,
-                                                userId = currentUser!!.uid,
+                                                userId = activeUser.uid,
                                                 uri = uri,
                                                 whisper = whisper,
                                                 sourceLabel = if (sourceLabel == "Camera") "Camera" else "Shared Images"

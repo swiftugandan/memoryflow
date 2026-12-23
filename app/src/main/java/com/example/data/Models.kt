@@ -1,6 +1,7 @@
 package com.example.data
 
 import androidx.annotation.Keep
+import androidx.compose.runtime.Immutable
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
@@ -137,6 +138,7 @@ data class SmartCategory(
     fun colorTokenEnum(): ClusterColorToken = ClusterColorToken.fromValue(colorToken)
 }
 
+@Immutable
 data class AutoClassificationStatus(
     val isRunning: Boolean = false,
     val stageLabel: String? = null,

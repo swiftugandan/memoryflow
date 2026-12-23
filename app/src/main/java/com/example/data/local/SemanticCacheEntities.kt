@@ -1,6 +1,8 @@
 package com.example.data.local
 
 import androidx.room.Entity
+import androidx.room.Fts4
+import androidx.room.PrimaryKey
 import com.example.data.MemoryItem
 import com.google.firebase.Timestamp
 import org.json.JSONArray
@@ -110,6 +112,52 @@ data class CachedMemoryEntity(
     }
 }
 
+/**
+ * Room-managed SQLite FTS4 content table mirroring searchable text columns of [CachedMemoryEntity].
+ * Uses FTS4 (not FTS5) for guaranteed compatibility across API 24–37.
+ */
+@Fts4(contentEntity = CachedMemoryEntity::class)
+@Entity(tableName = "cached_memories_fts")
+data class CachedMemoryFtsEntity(
+    val title: String,
+    val aiSummary: String,
+    val conceptsJson: String,
+    val entitiesJson: String,
+    val userWhisper: String?,
+    val rawText: String?
+)
+
+/**
+ * Durable outbox for undo-window deletions so swiping the app away mid-snackbar still commits
+ * deletions cleanly via [com.example.work.PendingDeleteWorker].
+ */
+@Entity(tableName = "pending_deletes")
+data class PendingDeleteEntity(
+    @PrimaryKey val key: String,
+    val userId: String,
+    val targetType: String,
+    val targetId: String,
+    val queuedAtEpochMs: Long
+) {
+    companion object {
+        const val TYPE_ITEM = "item"
+        const val TYPE_PROJECT = "project"
+
+        fun create(
+            userId: String,
+            targetType: String,
+            targetId: String,
+            queuedAtEpochMs: Long = System.currentTimeMillis()
+        ): PendingDeleteEntity = PendingDeleteEntity(
+            key = "$userId|$targetType|$targetId",
+            userId = userId,
+            targetType = targetType,
+            targetId = targetId,
+            queuedAtEpochMs = queuedAtEpochMs
+        )
+    }
+}
+
 @Entity(
     tableName = "memory_embeddings",
     primaryKeys = ["userId", "itemId"]
@@ -144,6 +192,25 @@ data class MemoryEmbeddingEntity(
         result = 31 * result + vectorBlob.contentHashCode()
         result = 31 * result + indexedAtEpochMs.hashCode()
         return result
+    }
+}
+
+/**
+ * Sanitizes free-form user input into a safe SQLite FTS4 MATCH prefix query.
+ */
+object FtsQueryBuilder {
+    private val TOKEN_REGEX = Regex("[\\p{L}\\p{N}]{2,}")
+    private val RESERVED_OPERATORS = setOf("and", "or", "not", "near")
+
+    fun buildMatchQuery(rawQuery: String): String? {
+        val tokens = TOKEN_REGEX.findAll(rawQuery.lowercase())
+            .map { it.value }
+            .filter { it !in RESERVED_OPERATORS }
+            .distinct()
+            .take(8)
+            .toList()
+        if (tokens.isEmpty()) return null
+        return tokens.joinToString(" ") { "$it*" }
     }
 }
 

@@ -6,7 +6,6 @@ import com.example.data.MemoryIntent
 import com.example.data.MemoryItem
 import com.example.data.ProjectLens
 import com.example.data.SmartCategory
-import com.example.data.WorldChatMessage
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.ai.ai

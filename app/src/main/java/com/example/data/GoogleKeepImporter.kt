@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import android.net.Uri
+import com.example.core.HtmlTextCleaner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -195,19 +196,18 @@ object GoogleKeepImporter {
         if (rawHtml.isBlank()) return null
         if (Regex("""class=["'][^"']*\btrashed\b[^"']*["']""", RegexOption.IGNORE_CASE).containsMatchIn(rawHtml)) return null
 
-        val cleaner = UrlMetadataExtractor()
         val titleMatch = HTML_TITLE_REGEX.find(rawHtml)?.groupValues?.getOrNull(1)
-        val rawTitle = titleMatch?.let { stripHtml(it, cleaner) }.orEmpty().ifBlank { fallbackTitle.trim() }
+        val rawTitle = titleMatch?.let(::stripHtml).orEmpty().ifBlank { fallbackTitle.trim() }
 
         val contentMatch = HTML_CONTENT_REGEX.find(rawHtml)?.groupValues?.getOrNull(1)
         val body = contentMatch?.let {
             val withNewlines = it.replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
                 .replace(Regex("</li>", RegexOption.IGNORE_CASE), "\n")
-            stripHtml(withNewlines, cleaner)
+            stripHtml(withNewlines)
         }.orEmpty()
 
         val labels = HTML_LABEL_REGEX.findAll(rawHtml)
-            .mapNotNull { m -> stripHtml(m.groupValues[1], cleaner).takeIf { it.isNotBlank() } }
+            .mapNotNull { m -> stripHtml(m.groupValues[1]).takeIf { it.isNotBlank() } }
             .distinct()
             .take(6)
             .toList()
@@ -238,9 +238,9 @@ object GoogleKeepImporter {
         )
     }
 
-    private fun stripHtml(fragment: String, cleaner: UrlMetadataExtractor): String {
+    private fun stripHtml(fragment: String): String {
         val noTags = HTML_TAG_REGEX.replace(fragment, " ")
-        return cleaner.cleanHtmlText(noTags)
+        return HtmlTextCleaner.decodeEntitiesPreservingNewlines(noTags)
             .replace(Regex("[ \\t]+"), " ")
             .replace(Regex("\\n{3,}"), "\n\n")
             .trim()

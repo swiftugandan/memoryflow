@@ -19,7 +19,12 @@ data object DiscoverRoute
 data object MoreRoute
 
 @Serializable
-data object ArchiveRoute
+data class ArchiveRoute(
+    val initialQuery: String = "",
+    val initialCategoryId: String? = null,
+    val initialEntity: String? = null,
+    val openReviewQueue: Boolean = false
+)
 
 @Serializable
 data object ChatRoute

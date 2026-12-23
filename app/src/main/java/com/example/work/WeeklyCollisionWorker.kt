@@ -16,18 +16,14 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.example.MainActivity
 import com.example.R
+import com.example.app.appContainer
 import com.example.ai.EMBEDDER_MODEL_VERSION
 import com.example.ai.HybridMemoryRetriever
-import com.example.ai.MemoryAiService
-import com.example.core.ThemePreferences
 import com.example.core.ensureAppCheckInitializedForWorker
 import com.example.data.MemoryCollision
-import com.example.data.MemoryRepository
-import com.example.data.local.SemanticCacheDatabase
 import com.example.data.local.VectorBlobCodec
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.first
@@ -48,18 +44,18 @@ class WeeklyCollisionWorker(
         ensureAppCheckInitializedForWorker(applicationContext)
 
         val currentUser = Firebase.auth.currentUser ?: return Result.success()
+        val container = applicationContext.appContainer
         val digestEnabled = runCatching {
-            ThemePreferences(applicationContext).weeklyDigestEnabledFlow.first()
+            container.themePreferences.weeklyDigestEnabledFlow.first()
         }.getOrDefault(false)
         if (!digestEnabled) {
             Log.d(WEEKLY_TAG, "Skipping weekly collision digest: disabled in user preferences.")
             return Result.success()
         }
 
-        val databaseId = applicationContext.getString(R.string.firestore_database_id)
-        val repository = MemoryRepository(FirebaseFirestore.getInstance(databaseId))
-        val aiService = MemoryAiService()
-        val dao = SemanticCacheDatabase.getInstance(applicationContext).semanticCacheDao()
+        val repository = container.memoryRepository
+        val aiService = container.memoryAiService
+        val dao = container.semanticCacheDao
 
         return try {
             val cachedItems = runCatching {
