@@ -37,7 +37,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import com.example.app.appContainer
 import com.example.data.CaptureType
 import com.example.data.CoverStyle
 import com.example.data.HighResImageStore
@@ -154,7 +153,7 @@ fun MemoryItemThumb(
     preferHighRes: Boolean = false
 ) {
     val context = LocalContext.current
-    val container = remember(context) { context.appContainer }
+    val thumbnailLoader = LocalMemoryThumbnailLoader.current
     val highResFile = remember(item.id, item.userId, preferHighRes) {
         if (preferHighRes && item.userId.isNotBlank() && item.id.isNotBlank()) {
             HighResImageStore.getExistingImageFile(context, item.userId, item.id)
@@ -162,9 +161,9 @@ fun MemoryItemThumb(
             null
         }
     }
-    val initialMemBitmap = remember(item.id, item.userId, highResFile) {
+    val initialMemBitmap = remember(item.id, item.userId, highResFile, thumbnailLoader) {
         if (highResFile == null) {
-            container.thumbnailDiskCache.getCachedInMemory(item.userId, item.id)
+            thumbnailLoader.getCachedInMemory(item.userId, item.id)
         } else {
             null
         }
@@ -190,18 +189,12 @@ fun MemoryItemThumb(
             value = null
             return@produceState
         }
-        value = container.thumbnailDiskCache.loadThumbnail(
+        value = thumbnailLoader.loadThumbnail(
             context = context,
             userId = item.userId,
             itemId = item.id,
             inlineBase64 = item.imageBase64Thumbnail,
-            fetchRemoteMedia = {
-                if (shouldCheckRemoteMedia && item.id.isNotBlank()) {
-                    container.memoryRepository.fetchItemMediaThumbnail(item.id)
-                } else {
-                    null
-                }
-            }
+            allowRemoteFetch = shouldCheckRemoteMedia
         )
     }
 

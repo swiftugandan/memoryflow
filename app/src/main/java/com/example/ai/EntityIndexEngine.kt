@@ -38,10 +38,18 @@ object EntityIndexEngine {
     private val PURE_NUMBER_REGEX = Regex("""^\d+(?:[.,]\d+)*$""")
 
     private val GENERIC_STOP_ENTITIES = setOf(
-        "app", "article", "author", "blog", "book", "company", "document", "idea",
-        "image", "link", "note", "notes", "page", "person", "photo", "post",
-        "product", "project", "site", "system", "team", "thing", "tool", "tools",
-        "user", "video", "web", "website", "work"
+        "app", "archive", "article", "articles", "author", "blog", "book", "books",
+        "business", "chat", "checklist", "client", "company", "content", "customer",
+        "data", "day", "document", "email", "essay", "everyone", "feed", "file",
+        "goal", "guide", "habit", "home", "idea", "ideas", "image", "link", "list",
+        "me", "media", "meeting", "memories", "memory", "message", "month", "myself",
+        "news", "newsletter", "note", "notes", "overview", "page", "paper", "people",
+        "person", "photo", "plan", "podcast", "post", "product", "project", "quote",
+        "recipe", "report", "research", "review", "routine", "screenshot", "self",
+        "site", "someone", "story", "study", "summary", "system", "task", "team",
+        "text", "thing", "things", "thread", "time", "tip", "tips", "today", "tool",
+        "tools", "tutorial", "update", "user", "users", "video", "web", "website",
+        "week", "work", "world", "year"
     )
 
     fun normalizeKey(raw: String): String {

@@ -24,8 +24,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.example.ai.ConnectionSignalEvaluator
 import com.example.ai.ItemDetailInsightsUiState
-import com.example.app.appContainer
 import com.example.data.CaptureType
 import com.example.data.EnrichmentStatus
 import com.example.data.HighResImageStore
@@ -34,6 +34,7 @@ import com.example.data.MemoryItem
 import com.example.data.ProjectLens
 import com.example.data.SmartCategory
 import com.example.ui.components.EditClassificationDialog
+import com.example.ui.components.LocalMemoryThumbnailLoader
 import com.example.ui.screens.itemdetail.AddToProjectDialog
 import com.example.ui.screens.itemdetail.DeleteMemoryConfirmDialog
 import com.example.ui.screens.itemdetail.EditMemoryDialog
@@ -121,6 +122,7 @@ fun ItemDetailScreen(
         !item.imageBase64Thumbnail.isNullOrBlank() ||
         !item.imageUrl.isNullOrBlank() ||
         item.captureTypeEnum() == CaptureType.IMAGE
+    val thumbnailLoader = LocalMemoryThumbnailLoader.current
     val hasCachedOrRemoteDocThumb by produceState(
         initialValue = false,
         key1 = item.id,
@@ -130,13 +132,12 @@ fun ItemDetailScreen(
             value = false
             return@produceState
         }
-        val container = context.appContainer
-        val bmp = container.thumbnailDiskCache.loadThumbnail(
+        val bmp = thumbnailLoader.loadThumbnail(
             context = context,
             userId = item.userId,
             itemId = item.id,
             inlineBase64 = item.imageBase64Thumbnail,
-            fetchRemoteMedia = { container.memoryRepository.fetchItemMediaThumbnail(item.id) }
+            allowRemoteFetch = true
         )
         value = bmp != null
     }
@@ -148,18 +149,31 @@ fun ItemDetailScreen(
         val result = mutableListOf<Pair<MemoryItem, String>>()
         item.relatedItemIds.forEachIndexed { idx, id ->
             val target = itemsById[id]
-            if (target != null && seen.add(id)) {
-                result.add(target to item.relatedBridges.getOrNull(idx).orEmpty())
+            val rawBridge = item.relatedBridges.getOrNull(idx).orEmpty().trim()
+            val cleanedBridge = if (ConnectionSignalEvaluator.isGenericFillerRationale(rawBridge)) "" else rawBridge
+            if (target != null &&
+                target.id != item.id &&
+                ConnectionSignalEvaluator.isSubstantiveForConnections(target) &&
+                !ConnectionSignalEvaluator.isLikelyDuplicate(item, target, cosine = null) &&
+                seen.add(id)
+            ) {
+                result.add(target to cleanedBridge)
             }
         }
         allItems.forEach { candidate ->
-            if (candidate.id != item.id && item.id in candidate.relatedItemIds && seen.add(candidate.id)) {
+            if (candidate.id != item.id &&
+                item.id in candidate.relatedItemIds &&
+                ConnectionSignalEvaluator.isSubstantiveForConnections(candidate) &&
+                !ConnectionSignalEvaluator.isLikelyDuplicate(item, candidate, cosine = null) &&
+                seen.add(candidate.id)
+            ) {
                 val idx = candidate.relatedItemIds.indexOf(item.id)
-                val bridge = candidate.relatedBridges.getOrNull(idx).orEmpty()
-                result.add(candidate to bridge)
+                val rawBridge = candidate.relatedBridges.getOrNull(idx).orEmpty().trim()
+                val cleanedBridge = if (ConnectionSignalEvaluator.isGenericFillerRationale(rawBridge)) "" else rawBridge
+                result.add(candidate to cleanedBridge)
             }
         }
-        result
+        result.take(5)
     }
     val linkedProjects = remember(allProjects, item.id) {
         allProjects.filter { item.id in it.pinnedItemIds || item.id in it.matchedItemIds }

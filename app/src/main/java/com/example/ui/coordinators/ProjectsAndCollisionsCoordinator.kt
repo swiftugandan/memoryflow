@@ -280,6 +280,11 @@ internal class ProjectsAndCollisionsCoordinator(
                         synthesis = proposal.synthesis,
                         conceptTags = proposal.conceptTags
                     )
+                } else {
+                    postFeedback(
+                        "No fresh high-signal collision stood out yet — save a few more contrasting ideas and try again.",
+                        false
+                    )
                 }
             } catch (err: TimeoutCancellationException) {
                 Log.e(TAG, "Collision generation timed out", err)

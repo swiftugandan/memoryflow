@@ -18,7 +18,7 @@ import kotlin.random.Random
  * 1. Dense on-device vector cosine similarity (pre-L2-normalized FloatArrays)
  * 2. Sparse BM25/TF-IDF + English stemming via [LocalMemoryRetriever]
  * 3. Weighted Reciprocal Rank Fusion (RRF) with sticky conversational anchors
- * 4. Goldilocks semantic band pairing (0.28–0.58 cosine) for Weekly Collisions
+ * 4. Goldilocks semantic band pairing (0.36–0.62 cosine) for Weekly Collisions
  * 5. Global Archive World Map + concept/timeline browsers for AgentX tools
  */
 object HybridMemoryRetriever {
@@ -27,9 +27,9 @@ object HybridMemoryRetriever {
     private const val WEIGHT_VECTOR = 1.35
     private const val WEIGHT_LEXICAL = 1.00
     private const val DEFAULT_MIN_COSINE_FOR_SEMANTIC_ONLY = 0.24f
-    private const val GOLDILOCKS_MIN_COSINE = 0.28f
-    private const val GOLDILOCKS_MAX_COSINE = 0.58f
-    private const val GOLDILOCKS_TARGET_COSINE = 0.43f
+    private const val GOLDILOCKS_MIN_COSINE = 0.36f
+    private const val GOLDILOCKS_MAX_COSINE = 0.62f
+    private const val GOLDILOCKS_TARGET_COSINE = 0.48f
 
     /**
      * Builds the canonical text document fed into the on-device neural embedder.
@@ -281,33 +281,46 @@ object HybridMemoryRetriever {
         itemVectors: Map<String, FloatArray>,
         maxResults: Int = 26
     ): List<MemoryItem> {
-        if (archive.size <= maxResults) return archive
-        if (queryVector == null || itemVectors.isEmpty()) {
-            return LocalMemoryRetriever.selectForProject(project, archive, maxResults)
-        }
+        val pinnedSet = project.pinnedItemIds.toSet()
+        val eligibleArchive = archive.filter {
+            it.id in pinnedSet || ConnectionSignalEvaluator.isSubstantiveForConnections(it)
+        }.ifEmpty { archive }
+
+        if (eligibleArchive.isEmpty()) return emptyList()
+        if (eligibleArchive.size <= maxResults) return eligibleArchive
 
         val query = buildProjectQueryText(project)
-        val byId = archive.associateBy { it.id }
+        val byId = eligibleArchive.associateBy { it.id }
         val merged = linkedMapOf<String, MemoryItem>()
         project.pinnedItemIds.take(6).mapNotNull { byId[it] }.forEach { merged[it.id] = it }
+
+        if (queryVector == null || itemVectors.isEmpty()) {
+            val remaining = eligibleArchive.filter { it.id !in merged }
+            LocalMemoryRetriever.rankSearch(query, remaining)
+                .take((maxResults - merged.size).coerceAtLeast(0))
+                .forEach { item -> merged[item.id] = item }
+            return merged.values.toList()
+        }
 
         val needed = (maxResults - merged.size).coerceAtLeast(1)
         val hits = hybridSearch(
             query = query,
-            archive = archive.filter { it.id !in merged },
+            archive = eligibleArchive.filter { it.id !in merged },
             queryVector = queryVector,
             itemVectors = itemVectors,
-            minCosineForSemanticOnly = 0.16f,
+            minCosineForSemanticOnly = 0.28f,
             maxResults = needed
         )
         hits.forEach { hit ->
             if (merged.size < maxResults) merged[hit.item.id] = hit.item
         }
         if (merged.size < maxResults) {
-            val remaining = archive.filter { it.id !in merged }
-            LocalMemoryRetriever.selectForQuery(query, remaining, maxResults - merged.size).forEach { item ->
-                if (merged.size < maxResults) merged[item.id] = item
-            }
+            val remaining = eligibleArchive.filter { it.id !in merged }
+            LocalMemoryRetriever.rankSearch(query, remaining)
+                .take(maxResults - merged.size)
+                .forEach { item ->
+                    if (merged.size < maxResults) merged[item.id] = item
+                }
         }
         return merged.values.toList()
     }
@@ -334,7 +347,7 @@ object HybridMemoryRetriever {
 
     /**
      * Discovers high-serendipity cross-era, cross-category, cross-concept pairs in the Goldilocks
-     * similarity band (`0.28–0.58` cosine):
+     * similarity band (`0.36–0.62` cosine):
      * - Strongly penalizes memories already featured in prior collisions (`itemUsageCounts`)
      * - Rewards cross-Smart-Category contrast and penalizes same-category pairs
      * - Enforces **vertex-disjoint** suggested pairs so no single hub memory dominates multiple hints
@@ -350,11 +363,15 @@ object HybridMemoryRetriever {
     ): CollisionSelection {
         if (archive.size < 2) return CollisionSelection(archive, emptyList())
 
-        val embeddedItems = archive.filter { it.id in itemVectors }
+        val substantiveArchive = archive.filter { ConnectionSignalEvaluator.isSubstantiveForConnections(it) }
+            .ifEmpty { archive }
+        val effectiveArchive = if (substantiveArchive.size >= 2) substantiveArchive else archive
+
+        val embeddedItems = effectiveArchive.filter { it.id in itemVectors }
         if (embeddedItems.size < 2) {
             return CollisionSelection(
                 pool = LocalMemoryRetriever.selectForCollision(
-                    archive = archive,
+                    archive = effectiveArchive,
                     maxResults = maxPoolSize,
                     itemUsageCounts = itemUsageCounts,
                     random = random
@@ -379,7 +396,7 @@ object HybridMemoryRetriever {
         for (i in 0 until scanSample.size) {
             val a = scanSample[i]
             val vecA = itemVectors[a.id] ?: continue
-            val conceptsA = a.concepts.map { it.lowercase() }.toSet()
+            val conceptsA = a.concepts.mapNotNull { ConnectionSignalEvaluator.normalizeSpecificConcept(it).ifEmpty { null } }.toSet()
             val timeA = a.createdAt?.toDate()?.time ?: 0L
             val usageA = itemUsageCounts[a.id] ?: 0
 
@@ -390,26 +407,30 @@ object HybridMemoryRetriever {
 
                 val vecB = itemVectors[b.id] ?: continue
                 val cos = dotProduct(vecA, vecB)
+                if (!ConnectionSignalEvaluator.isFiniteCosine(cos)) continue
                 if (cos < GOLDILOCKS_MIN_COSINE || cos > GOLDILOCKS_MAX_COSINE) continue
+                if (ConnectionSignalEvaluator.isLikelyDuplicate(a, b, cos)) continue
 
-                val conceptsB = b.concepts.map { it.lowercase() }.toSet()
+                val conceptsB = b.concepts.mapNotNull { ConnectionSignalEvaluator.normalizeSpecificConcept(it).ifEmpty { null } }.toSet()
                 val sharedConcepts = conceptsA.intersect(conceptsB).size
                 val timeB = b.createdAt?.toDate()?.time ?: 0L
                 val daysApart = abs(timeA - timeB) / 86_400_000.0
                 val usageB = itemUsageCounts[b.id] ?: 0
 
-                // Prefer pairs near the sweet spot (0.43), zero shared surface tags, distinct Smart Categories,
+                // Prefer pairs near the sweet spot (0.48), distinct surface tags, distinct Smart Categories,
                 // distinct eras, and strictly deprioritize memories already featured in prior collisions.
                 val closenessToSweetSpot = 1.0 - (abs(cos - GOLDILOCKS_TARGET_COSINE) / 0.16)
                 val conceptContrastBonus = if (sharedConcepts == 0) 0.55 else -0.25 * sharedConcepts
                 val categoryContrastBonus = when {
-                    !a.categoryId.isNullOrBlank() && !b.categoryId.isNullOrBlank() && a.categoryId != b.categoryId -> 0.40
-                    !a.categoryId.isNullOrBlank() && a.categoryId == b.categoryId -> -0.35
+                    !a.categoryId.isNullOrBlank() && !b.categoryId.isNullOrBlank() && a.categoryId != b.categoryId -> 0.45
+                    !a.categoryId.isNullOrBlank() && a.categoryId == b.categoryId -> -0.45
                     else -> 0.0
                 }
                 val eraBonus = (daysApart / 60.0).coerceAtMost(0.45)
                 val richnessBonus = (if (!a.userWhisper.isNullOrBlank()) 0.15 else 0.0) +
-                    (if (!b.userWhisper.isNullOrBlank()) 0.15 else 0.0)
+                    (if (!b.userWhisper.isNullOrBlank()) 0.15 else 0.0) +
+                    (if (a.nuggets.isNotEmpty()) 0.08 else 0.0) +
+                    (if (b.nuggets.isNotEmpty()) 0.08 else 0.0)
                 val repeatPenalty = -1.6 * (usageA + usageB)
                 val serendipityJitter = random.nextDouble(0.0, 0.24)
 
@@ -441,7 +462,7 @@ object HybridMemoryRetriever {
             if (pool.size < maxPoolSize) pool[pair.itemB.id] = pair.itemB
         }
         if (pool.size < maxPoolSize) {
-            val leftover = archive.filter { it.id !in pool }
+            val leftover = effectiveArchive.filter { it.id !in pool }
             LocalMemoryRetriever.selectForCollision(
                 archive = leftover,
                 maxResults = maxPoolSize - pool.size,

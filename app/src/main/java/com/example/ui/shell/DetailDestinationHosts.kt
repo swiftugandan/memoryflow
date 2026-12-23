@@ -247,9 +247,11 @@ internal fun DiscoverDestinationHost(
         recurringThemes = recurringThemes,
         crossClusterBridges = crossClusterBridges,
         onExploreBridge = { bridge ->
-            val viaNote = if (bridge.sharedEntities.isNotEmpty()) {
-                " via ${bridge.sharedEntities.joinToString(", ")}"
-            } else ""
+            val viaNote = when {
+                bridge.sharedEntities.isNotEmpty() -> " via ${bridge.sharedEntities.joinToString(", ")}"
+                bridge.sharedConcepts.isNotEmpty() -> " via ${bridge.sharedConcepts.joinToString(", ")}"
+                else -> ""
+            }
             onOpenSeededChat(
                 "Explore how my \"${bridge.clusterAName}\" and \"${bridge.clusterBName}\" themes connect$viaNote. What surprising ideas or projects sit at their intersection?",
                 bridge.sampleItemIds,

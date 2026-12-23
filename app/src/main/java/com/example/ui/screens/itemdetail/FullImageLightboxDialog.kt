@@ -40,8 +40,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
-import com.example.app.appContainer
 import com.example.data.MemoryItem
+import com.example.ui.components.LocalMemoryThumbnailLoader
 import java.io.File
 
 @Composable
@@ -51,9 +51,9 @@ internal fun FullImageLightboxDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val container = remember(context) { context.appContainer }
-    val initialMem = remember(item.id, item.userId, localHighResFile) {
-        if (localHighResFile == null) container.thumbnailDiskCache.getCachedInMemory(item.userId, item.id) else null
+    val thumbnailLoader = LocalMemoryThumbnailLoader.current
+    val initialMem = remember(item.id, item.userId, localHighResFile, thumbnailLoader) {
+        if (localHighResFile == null) thumbnailLoader.getCachedInMemory(item.userId, item.id) else null
     }
     val decoded by produceState(
         initialValue = initialMem,
@@ -65,14 +65,12 @@ internal fun FullImageLightboxDialog(
             value = null
             return@produceState
         }
-        value = container.thumbnailDiskCache.loadThumbnail(
+        value = thumbnailLoader.loadThumbnail(
             context = context,
             userId = item.userId,
             itemId = item.id,
             inlineBase64 = item.imageBase64Thumbnail,
-            fetchRemoteMedia = {
-                if (item.id.isNotBlank()) container.memoryRepository.fetchItemMediaThumbnail(item.id) else null
-            }
+            allowRemoteFetch = true
         )
     }
     var zoomScale by remember { mutableFloatStateOf(1f) }

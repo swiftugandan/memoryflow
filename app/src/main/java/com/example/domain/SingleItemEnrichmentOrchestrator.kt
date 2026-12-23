@@ -2,6 +2,7 @@ package com.example.domain
 
 import android.graphics.Bitmap
 import android.util.Log
+import com.example.ai.ConnectionSignalEvaluator
 import com.example.ai.EmergentTaxonomyEngine
 import com.example.ai.EnrichedMemoryResult
 import com.example.ai.MemoryAiService
@@ -243,22 +244,36 @@ class SingleItemEnrichmentOrchestrator(
                 val matchedProj = enriched.matchedProjectId?.let { pid ->
                     request.activeProjects.firstOrNull { it.id == pid }
                 }
-                val projConf = enriched.projectConfidence ?: 0.0
+                val rawProjConf = enriched.projectConfidence ?: 0.0
+                val rawProjReason = enriched.projectBridgeReason?.trim().orEmpty()
                 if (matchedProj != null &&
+                    rawProjConf > 0.0 &&
+                    ConnectionSignalEvaluator.isHighSignalRationale(rawProjReason) &&
                     item.id !in matchedProj.pinnedItemIds &&
                     item.id !in matchedProj.matchedItemIds
                 ) {
+                    val captureText = listOfNotNull(
+                        finalTitle,
+                        item.userWhisper,
+                        enriched.summary,
+                        enriched.concepts.joinToString(" ")
+                    ).joinToString(" ")
+                    val calibratedProjConf = ConnectionSignalEvaluator.calibrateProjectConfidence(
+                        llmConfidence = rawProjConf,
+                        captureText = captureText,
+                        captureVector = queryVector,
+                        project = matchedProj,
+                        itemVectors = request.itemVectors
+                    )
                     if (request.autoRouteProjects &&
-                        projConf >= EmergentTaxonomyEngine.AUTO_LINK_PROJECT_THRESHOLD
+                        calibratedProjConf >= EmergentTaxonomyEngine.AUTO_LINK_PROJECT_THRESHOLD
                     ) {
-                        val reason = enriched.projectBridgeReason ?: "Auto-linked from capture."
-                        if (repository.appendAutoMatchedItemToProject(matchedProj, item.id, reason).isSuccess) {
+                        if (repository.appendAutoMatchedItemToProject(matchedProj, item.id, rawProjReason).isSuccess) {
                             autoLinkedProjectTitle = matchedProj.title
                         }
-                    } else if (projConf >= EmergentTaxonomyEngine.SUGGEST_PROJECT_MIN_THRESHOLD) {
+                    } else if (calibratedProjConf >= EmergentTaxonomyEngine.SUGGEST_PROJECT_MIN_THRESHOLD) {
                         suggestedProjectId = matchedProj.id
-                        suggestedProjectReason = enriched.projectBridgeReason
-                            ?: "May connect to ${matchedProj.title}."
+                        suggestedProjectReason = rawProjReason
                     }
                 }
 

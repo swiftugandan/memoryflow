@@ -6,6 +6,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.example.app.appContainer
+import com.example.ai.ConnectionSignalEvaluator
 import com.example.ai.EMBEDDER_MODEL_VERSION
 import com.example.ai.EmergentTaxonomyEngine
 import com.example.ai.HybridMemoryRetriever
@@ -250,22 +251,41 @@ class AutoClassifyWorker(
                         categoryCentroid = resolvedCat?.id?.let { centroids[it] }
                     )
 
-                    // Project routing decision
+                    // Project routing decision (calibrated against vector & lexical alignment + rationale quality)
                     var suggestedProjectId: String? = null
                     var suggestedProjectReason: String? = null
                     val targetProject = prop.matchedProjectId?.let { projectsById[it] }
-                    if (targetProject != null && item.id !in targetProject.pinnedItemIds && item.id !in targetProject.matchedItemIds) {
-                        if (autoRouteProjects && prop.projectConfidence >= EmergentTaxonomyEngine.AUTO_LINK_PROJECT_THRESHOLD) {
-                            val reason = prop.projectBridgeReason ?: "Auto-linked based on semantic fit."
-                            if (repository.appendAutoMatchedItemToProject(targetProject, item.id, reason).isSuccess) {
+                    val rawProjReason = prop.projectBridgeReason?.trim().orEmpty()
+                    if (targetProject != null &&
+                        prop.projectConfidence > 0.0 &&
+                        ConnectionSignalEvaluator.isSubstantiveForConnections(item) &&
+                        ConnectionSignalEvaluator.isHighSignalRationale(rawProjReason) &&
+                        item.id !in targetProject.pinnedItemIds &&
+                        item.id !in targetProject.matchedItemIds
+                    ) {
+                        val itemText = listOfNotNull(
+                            item.title,
+                            item.userWhisper,
+                            item.aiSummary,
+                            item.concepts.joinToString(" ")
+                        ).joinToString(" ")
+                        val calibratedProjConf = ConnectionSignalEvaluator.calibrateProjectConfidence(
+                            llmConfidence = prop.projectConfidence,
+                            captureText = itemText,
+                            captureVector = vectors[item.id],
+                            project = targetProject,
+                            itemVectors = vectors
+                        )
+                        if (autoRouteProjects && calibratedProjConf >= EmergentTaxonomyEngine.AUTO_LINK_PROJECT_THRESHOLD) {
+                            if (repository.appendAutoMatchedItemToProject(targetProject, item.id, rawProjReason).isSuccess) {
                                 projectsById[targetProject.id] = targetProject.copy(
                                     matchedItemIds = (listOf(item.id) + targetProject.matchedItemIds).distinct().take(10),
-                                    matchedBridges = (listOf(reason) + targetProject.matchedBridges).take(10)
+                                    matchedBridges = (listOf(rawProjReason) + targetProject.matchedBridges).take(10)
                                 )
                             }
-                        } else if (prop.projectConfidence >= EmergentTaxonomyEngine.SUGGEST_PROJECT_MIN_THRESHOLD) {
+                        } else if (calibratedProjConf >= EmergentTaxonomyEngine.SUGGEST_PROJECT_MIN_THRESHOLD) {
                             suggestedProjectId = targetProject.id
-                            suggestedProjectReason = prop.projectBridgeReason ?: "May connect to ${targetProject.title}."
+                            suggestedProjectReason = rawProjReason
                         }
                     }
 

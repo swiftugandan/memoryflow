@@ -48,7 +48,7 @@ object EmergentTaxonomyEngine {
 
     const val AUTO_APPLY_CONFIDENCE_THRESHOLD = 0.78
     const val AUTO_LINK_PROJECT_THRESHOLD = 0.80
-    const val SUGGEST_PROJECT_MIN_THRESHOLD = 0.55
+    const val SUGGEST_PROJECT_MIN_THRESHOLD = 0.62
     const val MIN_ITEMS_FOR_CLUSTERING = 3
 
     fun targetClusterCount(itemCount: Int): Int {

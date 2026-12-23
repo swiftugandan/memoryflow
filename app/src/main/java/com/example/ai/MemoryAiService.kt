@@ -251,8 +251,10 @@ class MemoryAiService {
                 Schema.obj(
                     mapOf(
                         "ref" to Schema.integer("Ref number (e.g. 1, 2) of the existing archive item"),
-                        "reason" to Schema.string("Specific 1-sentence bridge naming the exact idea/detail linking this capture to that earlier save by its human title (never include Ref numbers or IDs)")
-                    )
+                        "reason" to Schema.string("Specific 1-sentence bridge naming the exact idea/detail linking this capture to that earlier save by its human title (never include Ref numbers or IDs)"),
+                        "strength" to Schema.double("Calibrated 0.0..1.0 genuine conceptual or practical connection strength; omit any bridge below 0.75")
+                    ),
+                    optionalProperties = listOf("strength")
                 )
             ),
             "intent" to Schema.enumeration(intentValues, "Functional intent: inspiration, reference, idea, action, or reflection"),
@@ -288,23 +290,27 @@ class MemoryAiService {
             if (!userWhisper.isNullOrBlank()) appendLine(userWhisper)
             if (!rawText.isNullOrBlank()) appendLine(rawText.take(1500))
         }
-        val relevantArchive = if (queryVector != null && itemVectors.isNotEmpty()) {
+        val substantiveArchive = existingArchive.filter {
+            ConnectionSignalEvaluator.isSubstantiveForConnections(it)
+        }
+        val relevantArchive = if (substantiveArchive.isEmpty()) {
+            emptyList()
+        } else if (queryVector != null && itemVectors.isNotEmpty()) {
             HybridMemoryRetriever.hybridSearch(
                 query = retrievalQuery,
-                archive = existingArchive,
+                archive = substantiveArchive,
                 queryVector = queryVector,
                 itemVectors = itemVectors,
-                minCosineForSemanticOnly = 0.20f,
-                maxResults = 18
+                minCosineForSemanticOnly = 0.34f,
+                maxResults = 14
             ).map { it.item }.ifEmpty {
-                LocalMemoryRetriever.selectForQuery(retrievalQuery, existingArchive, maxResults = 18)
+                LocalMemoryRetriever.rankSearch(retrievalQuery, substantiveArchive).take(14)
             }
         } else {
-            LocalMemoryRetriever.selectForQuery(
-                queryText = retrievalQuery,
-                archive = existingArchive,
-                maxResults = 18
-            )
+            LocalMemoryRetriever.rankSearch(
+                query = retrievalQuery,
+                items = substantiveArchive
+            ).take(14)
         }
         val archiveDigest = buildArchiveDigest(relevantArchive)
 
@@ -341,7 +347,7 @@ class MemoryAiService {
                 }
             }
             if (archiveDigest.isNotBlank()) {
-                appendLine("\nRelevant items from the user's archive (propose 0 to 3 GENUINE bridges only when a concrete conceptual, aesthetic, or contrasting link exists):")
+                appendLine("\nRelevant items from the user's archive (propose 0 to 3 HIGH-SIGNAL bridges ONLY when a concrete conceptual, aesthetic, or contrasting link exists; returning [] is strongly preferred over forced or surface-level links):")
                 appendLine(archiveDigest)
             }
         }
@@ -361,9 +367,10 @@ class MemoryAiService {
                 Quality rules:
                 - Prioritize the user's 'Why' Whisper above generic metadata.
                 - Extract concrete, reusable nuggets (specific principles, quotes, UX mechanics, color/material cues, or facts)—never write vague filler like "This article discusses interesting ideas."
+                - Use specific domain concepts (avoid generic meta-tags like "notes", "article", "inspiration", "ideas", "reference").
                 - Classify functional intent accurately: inspiration (visual/aesthetic spark), reference (guide/tool/article/recipe), idea (original concept/hypothesis), action (todo/place/thing to try or buy), or reflection (personal journal/quote/lesson).
                 - Calibrate classificationConfidence honestly (0.82-0.96 for clear fits, 0.45-0.74 when ambiguous).
-                - Only propose a bridge or projectRef when there is a sharp, specific connection naming exact details.
+                - Returning an empty bridges array [] is STRONGLY PREFERRED over tenuous, generic, or surface-level links. Only propose a bridge (strength >= 0.75) or projectRef when there is a sharp, specific connection naming exact details.
                 - In summary, projectReason, and bridge reasons, refer to saved items ONLY by their human-readable title—never output [Ref N], bracketed numbers, or raw IDs.
             """.trimIndent(),
             schema = schema,
@@ -374,20 +381,61 @@ class MemoryAiService {
         )
 
         val itemsById = relevantArchive.associateBy { it.id }
-        val relatedIds = mutableListOf<String>()
-        val relatedBridges = mutableListOf<String>()
+        val parsedTitle = CitationFormatter.cleanProse(json.optCleanString("title"), itemsById)
+            .ifBlank { rawTitle ?: "Captured Memory" }
+        val parsedSummary = CitationFormatter.cleanProse(json.optCleanString("summary"), itemsById)
+            .ifBlank { "Saved to your MemoryFlow archive." }
+        val rawConcepts = json.optStringList("concepts", max = 6)
+        val parsedConcepts = rawConcepts
+            .filterNot { ConnectionSignalEvaluator.isGenericConcept(it) }
+            .ifEmpty { rawConcepts }
+        val parsedEntities = json.optStringList("entities", max = 6)
+        val parsedNuggets = json.optStringList("nuggets", max = 4)
+
+        val sourcePreview = MemoryItem(
+            id = "__capture_preview__",
+            title = parsedTitle,
+            rawUrl = rawUrl,
+            rawText = rawText,
+            userWhisper = userWhisper,
+            aiSummary = parsedSummary,
+            concepts = parsedConcepts,
+            entities = parsedEntities,
+            nuggets = parsedNuggets
+        )
+
+        data class ScoredBridge(val id: String, val reason: String, val strength: Double)
+        val validatedBridges = mutableListOf<ScoredBridge>()
+        val seenBridgeIds = mutableSetOf<String>()
         val bridgesArr = json.optJSONArray("bridges")
         if (bridgesArr != null) {
             for (i in 0 until bridgesArr.length()) {
                 val obj = bridgesArr.optJSONObject(i) ?: continue
                 val id = CitationFormatter.resolveRefToItemId(obj.opt("ref"), relevantArchive) ?: continue
+                if (id in seenBridgeIds) continue
+                val targetItem = itemsById[id] ?: continue
                 val reason = CitationFormatter.cleanProse(obj.optCleanString("reason"), itemsById)
-                if (reason.isNotEmpty() && id !in relatedIds) {
-                    relatedIds.add(id)
-                    relatedBridges.add(reason)
+                val strength = if (obj.has("strength") && !obj.isNull("strength")) {
+                    obj.optDouble("strength", Double.NaN).takeIf { !it.isNaN() }?.coerceIn(0.0, 1.0)
+                } else null
+
+                if (ConnectionSignalEvaluator.isHighSignalLlmBridge(
+                        source = sourcePreview,
+                        target = targetItem,
+                        reason = reason,
+                        llmStrength = strength,
+                        sourceVector = queryVector,
+                        targetVector = itemVectors[id]
+                    )
+                ) {
+                    seenBridgeIds.add(id)
+                    validatedBridges.add(ScoredBridge(id = id, reason = reason, strength = strength ?: 0.75))
                 }
             }
         }
+        val topBridges = validatedBridges.sortedByDescending { it.strength }.take(3)
+        val relatedIds = topBridges.map { it.id }
+        val relatedBridges = topBridges.map { it.reason }
 
         val catRef = if (json.has("categoryRef") && !json.isNull("categoryRef")) json.optInt("categoryRef", -1) else -1
         val matchedCat = smartCategories.getOrNull(catRef - 1)
@@ -410,16 +458,14 @@ class MemoryAiService {
         } else null
 
         return EnrichedMemoryResult(
-            title = CitationFormatter.cleanProse(json.optCleanString("title"), itemsById)
-                .ifBlank { rawTitle ?: "Captured Memory" },
-            summary = CitationFormatter.cleanProse(json.optCleanString("summary"), itemsById)
-                .ifBlank { "Saved to your MemoryFlow archive." },
+            title = parsedTitle,
+            summary = parsedSummary,
             aestheticOrTone = json.optCleanString("aestheticOrTone").takeIf { it.isNotEmpty() },
-            concepts = json.optStringList("concepts", max = 6),
-            entities = json.optStringList("entities", max = 6),
-            nuggets = json.optStringList("nuggets", max = 4),
-            relatedItemIds = relatedIds.take(3),
-            relatedBridges = relatedBridges.take(3),
+            concepts = parsedConcepts,
+            entities = parsedEntities,
+            nuggets = parsedNuggets,
+            relatedItemIds = relatedIds,
+            relatedBridges = relatedBridges,
             transcript = json.optCleanString("transcript").takeIf { it.isNotEmpty() },
             categoryId = matchedCat?.id,
             proposedNewCategoryName = proposedCatName,
@@ -526,8 +572,10 @@ class MemoryAiService {
                     Schema.obj(
                         mapOf(
                             "ref" to Schema.integer("Ref number (e.g. 1, 2) from the candidate list"),
-                            "bridge" to Schema.string("Specific 1-sentence bridge referencing when/why it was saved and the concrete principle, detail, or warning it applies to this project (never include Ref numbers or IDs)")
-                        )
+                            "bridge" to Schema.string("Specific 1-sentence bridge referencing when/why it was saved and the concrete principle, detail, or warning it applies to this project (never include Ref numbers or IDs)"),
+                            "relevance" to Schema.double("Calibrated 0.0..1.0 concrete leverage for this project; omit matches below 0.72")
+                        ),
+                        optionalProperties = listOf("relevance")
                     )
                 )
             )
@@ -540,6 +588,13 @@ class MemoryAiService {
             itemVectors = itemVectors,
             maxResults = 24
         )
+        if (candidates.isEmpty()) {
+            return ProjectLensSynthesis(
+                synthesis = "No strong archive matches stood out for ${project.title} yet—save more related ideas or add detail to your brain dump and refresh.",
+                matchedItemIds = emptyList(),
+                matchedBridges = emptyList()
+            )
+        }
         val prompt = buildString {
             appendLine("Active Project Lens: ${project.title}")
             if (project.subtitle.isNotBlank()) appendLine("Vision: ${project.subtitle}")
@@ -548,7 +603,7 @@ class MemoryAiService {
                 appendLine("Evolving Project Notes:")
                 project.notes.takeLast(10).forEach { appendLine("- $it") }
             }
-            appendLine("\nCurated Candidate Memories from the User's Archive (select the 2 to 6 highest-leverage items—including at least one non-obvious or contrasting perspective if relevant):")
+            appendLine("\nCurated Candidate Memories from the User's Archive (select 0 to 5 ONLY genuinely high-leverage items — returning 0 or 1 match is strongly preferred over weak padding; include a contrasting perspective only if it directly sharpens a decision):")
             appendLine(buildArchiveDigest(candidates))
         }
 
@@ -560,7 +615,7 @@ class MemoryAiService {
                 - Every 1-sentence bridge MUST cite a concrete detail, principle, quote, or aesthetic cue from that saved item (referencing its era or user 'Why' Whisper when present) and explain the specific decision or trade-off it suggests for the project.
                 - Example of great quality: "You saved this calm technology essay 4mo ago—its warning against streak anxiety suggests replacing daily streaks with gentle weekly reflection here."
                 - In your synthesis and bridges, refer to items ONLY by their human-readable titles—NEVER include [Ref N], bracketed numbers, or raw IDs in prose. Put Ref numbers ONLY in the JSON 'ref' field.
-                - Prefer fewer, sharper matches over weak padding.
+                - Prefer 0, 1, or 2 razor-sharp matches over weak padding. Omit any candidate whose relevance is below 0.72.
             """.trimIndent(),
             schema = schema,
             input = content { text(prompt) },
@@ -570,27 +625,45 @@ class MemoryAiService {
         )
 
         val itemsById = candidates.associateBy { it.id }
-        val ids = mutableListOf<String>()
-        val bridges = mutableListOf<String>()
+        val pinnedIds = project.pinnedItemIds.toSet()
+        data class ScoredProjectMatch(val id: String, val bridge: String, val relevance: Double)
+        val validatedMatches = mutableListOf<ScoredProjectMatch>()
+        val seenIds = mutableSetOf<String>()
         val matchesArr = json.optJSONArray("matches")
         if (matchesArr != null) {
             for (i in 0 until matchesArr.length()) {
                 val obj = matchesArr.optJSONObject(i) ?: continue
                 val id = CitationFormatter.resolveRefToItemId(obj.opt("ref"), candidates) ?: continue
+                if (id in seenIds) continue
+                val targetItem = itemsById[id] ?: continue
                 val bridge = CitationFormatter.cleanProse(obj.optCleanString("bridge"), itemsById)
-                if (bridge.isNotEmpty() && id !in ids) {
-                    ids.add(id)
-                    bridges.add(bridge)
-                }
+                val relevance = if (obj.has("relevance") && !obj.isNull("relevance")) {
+                    obj.optDouble("relevance", Double.NaN).takeIf { !it.isNaN() }?.coerceIn(0.0, 1.0)
+                } else null
+
+                if (relevance != null && relevance < 0.70) continue
+                if (!ConnectionSignalEvaluator.isHighSignalRationale(bridge)) continue
+                if (id !in pinnedIds && !ConnectionSignalEvaluator.isSubstantiveForConnections(targetItem)) continue
+
+                seenIds.add(id)
+                validatedMatches.add(ScoredProjectMatch(id = id, bridge = bridge, relevance = relevance ?: 0.75))
             }
+        }
+        val topMatches = validatedMatches.sortedByDescending { it.relevance }.take(5)
+        val ids = topMatches.map { it.id }
+        val bridges = topMatches.map { it.bridge }
+
+        val fallbackSynthesis = if (ids.isEmpty()) {
+            "No strong archive matches stood out for ${project.title} yet—save more related ideas or expand your project vision and refresh."
+        } else {
+            "Connected ${ids.size} high-signal items from your archive to ${project.title}."
         }
 
         return ProjectLensSynthesis(
-            synthesis = CitationFormatter.cleanProse(json.optCleanString("synthesis"), itemsById).ifBlank {
-                "Connected ${ids.size} relevant items from your archive to ${project.title}."
-            },
-            matchedItemIds = ids.take(6),
-            matchedBridges = bridges.take(6)
+            synthesis = CitationFormatter.cleanProse(json.optCleanString("synthesis"), itemsById)
+                .ifBlank { fallbackSynthesis },
+            matchedItemIds = ids,
+            matchedBridges = bridges
         )
     }
 
@@ -608,8 +681,10 @@ class MemoryAiService {
                 "refB" to Schema.integer("Ref number of a contrasting second memory from a different domain or era"),
                 "headline" to Schema.string("Vivid, provocative concept headline or question (5-11 words)"),
                 "synthesis" to Schema.string("2-3 concrete sentences proposing a tangible new object, workflow, or experiment born from colliding both specific items, referring to them only by their human titles"),
-                "conceptTags" to Schema.array(Schema.string("Short evocative concept tag"))
-            )
+                "conceptTags" to Schema.array(Schema.string("Short evocative concept tag")),
+                "signalStrength" to Schema.double("Honest 0.0..1.0 score of how concrete, non-obvious, and buildable this crossover is; score below 0.65 if forced or tenuous")
+            ),
+            optionalProperties = listOf("signalStrength")
         )
 
         val selection = HybridMemoryRetriever.selectCollisionPool(
@@ -620,6 +695,7 @@ class MemoryAiService {
             maxPoolSize = 20
         )
         val diversePool = selection.pool
+        if (diversePool.size < 2) return null
         val refById = diversePool.mapIndexed { idx, item -> item.id to (idx + 1) }.toMap()
         val avoidedRefPairs = existingPairKeys.mapNotNull { key ->
             val parts = key.split(":")
@@ -665,6 +741,7 @@ class MemoryAiService {
                 - NEVER pair two items that are already obviously about the same topic or Smart Cluster. Maximize conceptual distance between Item A and Item B while finding a real structural, aesthetic, or behavioral bridge.
                 - Strongly favor memories that have NOT been featured in previous collisions so every Discover card feels fresh and surprising.
                 - Propose a concrete, vivid concept (what it would look like, feel like, or do) grounded in specific nuggets or whispers from BOTH items—never write abstract platitudes like "Combine these two ideas for innovation."
+                - Score signalStrength honestly: if no genuinely sharp, buildable crossover exists in this sample, set signalStrength below 0.50 rather than forcing a generic mashup.
                 - In headline and synthesis, refer to items ONLY by their human-readable titles—never include [Ref N], bracketed numbers, or raw IDs.
             """.trimIndent(),
             schema = schema,
@@ -675,47 +752,50 @@ class MemoryAiService {
         )
 
         val itemsById = diversePool.associateBy { it.id }
-        var aId = CitationFormatter.resolveRefToItemId(json.opt("refA"), diversePool)
-        var bId = CitationFormatter.resolveRefToItemId(json.opt("refB"), diversePool)
-        val chosenPairKey = if (aId != null && bId != null && aId != bId) {
-            if (aId < bId) "$aId:$bId" else "$bId:$aId"
-        } else {
-            null
+        val aId = CitationFormatter.resolveRefToItemId(json.opt("refA"), diversePool)
+        val bId = CitationFormatter.resolveRefToItemId(json.opt("refB"), diversePool)
+        if (aId == null || bId == null || aId == bId) {
+            Log.w(TAG, "Discarding collision with invalid or self-paired refs ($aId, $bId)")
+            return null
         }
-        if (aId == null || bId == null || aId == bId || chosenPairKey in existingPairKeys) {
-            val fallbackGoldilocks = selection.goldilocksPairs.firstOrNull { pair ->
-                val k = if (pair.itemA.id < pair.itemB.id) "${pair.itemA.id}:${pair.itemB.id}" else "${pair.itemB.id}:${pair.itemA.id}"
-                k !in existingPairKeys
+        val chosenPairKey = if (aId < bId) "$aId:$bId" else "$bId:$aId"
+        if (chosenPairKey in existingPairKeys) {
+            Log.w(TAG, "Discarding duplicate collision pair $chosenPairKey rather than mismatching prose")
+            return null
+        }
+
+        val itemA = itemsById[aId] ?: return null
+        val itemB = itemsById[bId] ?: return null
+        val cos = itemVectors[aId]?.let { vA ->
+            itemVectors[bId]?.let { vB ->
+                if (vA.size == vB.size && vA.isNotEmpty()) HybridMemoryRetriever.dotProduct(vA, vB) else null
             }
-            if (fallbackGoldilocks != null) {
-                aId = fallbackGoldilocks.itemA.id
-                bId = fallbackGoldilocks.itemB.id
-            } else {
-                val leastUsed = diversePool.sortedBy { itemUsageCounts[it.id] ?: 0 }
-                var found: Pair<String, String>? = null
-                outer@ for (i in leastUsed.indices) {
-                    for (j in i + 1 until leastUsed.size) {
-                        val id1 = leastUsed[i].id
-                        val id2 = leastUsed[j].id
-                        val k = if (id1 < id2) "$id1:$id2" else "$id2:$id1"
-                        if (k !in existingPairKeys) {
-                            found = id1 to id2
-                            break@outer
-                        }
-                    }
-                }
-                aId = found?.first ?: leastUsed.first().id
-                bId = found?.second ?: leastUsed.last().id
-            }
+        }
+        if (ConnectionSignalEvaluator.isLikelyDuplicate(itemA, itemB, cos)) {
+            Log.w(TAG, "Discarding collision between near-duplicate items ($aId, $bId)")
+            return null
+        }
+
+        val signalStrength = if (json.has("signalStrength") && !json.isNull("signalStrength")) {
+            json.optDouble("signalStrength", Double.NaN).takeIf { !it.isNaN() }?.coerceIn(0.0, 1.0)
+        } else null
+        if (signalStrength != null && signalStrength < 0.68) {
+            Log.i(TAG, "Skipping low-signal collision (signalStrength=$signalStrength)")
+            return null
+        }
+
+        val headline = CitationFormatter.cleanProse(json.optCleanString("headline"), itemsById)
+        val synthesis = CitationFormatter.cleanProse(json.optCleanString("synthesis"), itemsById)
+        if (headline.length < 10 || !ConnectionSignalEvaluator.isHighSignalRationale(synthesis, minLength = 28)) {
+            Log.i(TAG, "Skipping collision with generic or sparse headline/synthesis")
+            return null
         }
 
         return CollisionProposal(
             itemAId = aId,
             itemBId = bId,
-            headline = CitationFormatter.cleanProse(json.optCleanString("headline"), itemsById)
-                .ifBlank { "An unexpected crossover" },
-            synthesis = CitationFormatter.cleanProse(json.optCleanString("synthesis"), itemsById)
-                .ifBlank { "These two saves share a hidden creative thread worth prototyping." },
+            headline = headline,
+            synthesis = synthesis,
             conceptTags = json.optStringList("conceptTags", max = 4)
         )
     }

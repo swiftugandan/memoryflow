@@ -6,14 +6,18 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.app.appContainer
 import com.example.auth.authStateFlow
 import com.example.core.configureAppCheck
+import com.example.ui.components.LazyMemoryThumbnailLoader
+import com.example.ui.components.LocalMemoryThumbnailLoader
 import com.example.ui.screens.AuthScreen
 import com.example.ui.shell.MemoryFlowAuthenticatedShell
 import com.example.ui.theme.MemoryFlowTheme
@@ -35,21 +39,30 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         captureRequestedTab(intent)
 
-        val themePrefs = applicationContext.appContainer.themePreferences
+        val container = applicationContext.appContainer
+        val themePrefs = container.themePreferences
 
         setContent {
             val themeMode by themePrefs.themeModeFlow.collectAsStateWithLifecycle(initialValue = ThemeMode.SYSTEM)
             val scope = rememberCoroutineScope()
+            val thumbnailLoader = remember(container) {
+                LazyMemoryThumbnailLoader(
+                    thumbnailDiskCacheProvider = { container.thumbnailDiskCache },
+                    fetchRemoteMedia = { itemId -> container.memoryRepository.fetchItemMediaThumbnail(itemId) }
+                )
+            }
 
             MemoryFlowTheme(themeMode = themeMode) {
-                MemoryFlowRoot(
-                    themeMode = themeMode,
-                    requestedTab = pendingOpenTab.value,
-                    onConsumeRequestedTab = { pendingOpenTab.value = null },
-                    onSelectThemeMode = { mode ->
-                        scope.launch { themePrefs.setThemeMode(mode) }
-                    }
-                )
+                CompositionLocalProvider(LocalMemoryThumbnailLoader provides thumbnailLoader) {
+                    MemoryFlowRoot(
+                        themeMode = themeMode,
+                        requestedTab = pendingOpenTab.value,
+                        onConsumeRequestedTab = { pendingOpenTab.value = null },
+                        onSelectThemeMode = { mode ->
+                            scope.launch { themePrefs.setThemeMode(mode) }
+                        }
+                    )
+                }
             }
         }
     }

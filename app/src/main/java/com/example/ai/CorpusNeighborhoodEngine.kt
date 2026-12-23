@@ -6,6 +6,7 @@ import com.example.data.SmartCategory
 import java.text.SimpleDateFormat
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.ln
 
 enum class NeighborTier {
     POSSIBLE_DUPLICATE,
@@ -55,17 +56,24 @@ data class ItemDetailInsightsUiState(
 
 /**
  * Pure Kotlin sub-5ms on-device semantic neighborhood engine.
- * Partitions neighbors into Possible Duplicates, Closely Related, and Cross-Domain Echoes
- * with deterministic human-readable rationales (zero LLM calls).
+ * Partitions high-signal neighbors into Possible Duplicates, Closely Related, and Cross-Domain
+ * Echoes using adaptive anisotropy baselines, multi-signal corroboration, substance filtering,
+ * and concrete human-readable rationales (zero LLM calls).
  */
 object CorpusNeighborhoodEngine {
 
-    const val DUPLICATE_MIN_COSINE = 0.82f
-    const val RELATED_MIN_COSINE = 0.56f
-    const val UNCAT_RELATED_MIN_COSINE = 0.46f
-    const val ECHO_MIN_COSINE = 0.32f
-    const val ECHO_MAX_COSINE = 0.56f
+    const val DUPLICATE_MIN_COSINE = 0.84f
+    const val RELATED_MIN_COSINE = 0.60f
+    const val CORROBORATED_RELATED_MIN_COSINE = 0.54f
+    const val UNCAT_RELATED_MIN_COSINE = 0.50f
+    const val UNCAT_UNCORROBORATED_MIN_COSINE = 0.56f
+    const val ECHO_MIN_COSINE = 0.40f
+    const val ECHO_UNCAT_MIN_COSINE = 0.44f
+    const val ECHO_UNCORROBORATED_MIN_COSINE = 0.48f
+    const val ECHO_MAX_COSINE = 0.60f
 
+    private const val RELATED_BASELINE_MARGIN = 0.16f
+    private const val ECHO_BASELINE_MARGIN = 0.12f
     private const val DAY_MS = 86_400_000.0
 
     fun computeForItem(
@@ -75,10 +83,12 @@ object CorpusNeighborhoodEngine {
         excludedIds: Set<String> = emptySet(),
         categoriesById: Map<String, SmartCategory> = emptyMap(),
         maxDuplicates: Int = 2,
-        maxRelated: Int = 4,
-        maxEchoes: Int = 3
+        maxRelated: Int = 3,
+        maxEchoes: Int = 2
     ): ItemNeighborhood {
-        if (archive.size < 2) return ItemNeighborhood(sourceItemId = source.id)
+        if (archive.size < 2 || !ConnectionSignalEvaluator.isSubstantiveForConnections(source)) {
+            return ItemNeighborhood(sourceItemId = source.id)
+        }
 
         val sourceVec = itemVectors[source.id]
         if (sourceVec == null || sourceVec.isEmpty()) {
@@ -91,8 +101,12 @@ object CorpusNeighborhoodEngine {
             )
         }
 
-        val sourceEntities = source.entities.mapNotNull { EntityIndexEngine.normalizeKey(it).ifEmpty { null } }.toSet()
-        val sourceConcepts = source.concepts.map { it.trim().lowercase() }.filter { it.length >= 2 }.toSet()
+        val (ubiquitousEntities, ubiquitousConcepts) = ConnectionSignalEvaluator.computeUbiquitousKeys(archive)
+        val baselineMedian = ConnectionSignalEvaluator.computeLocalBaselineCosine(
+            sourceId = source.id,
+            sourceVec = sourceVec,
+            itemVectors = itemVectors
+        )
         val sourceTimeMs = source.createdAt?.toDate()?.time ?: 0L
         val sourceCatId = source.categoryId?.trim()?.takeIf { it.isNotEmpty() }
 
@@ -102,14 +116,17 @@ object CorpusNeighborhoodEngine {
 
         for (cand in archive) {
             if (cand.id == source.id || cand.id in excludedIds) continue
+            if (!ConnectionSignalEvaluator.isSubstantiveForConnections(cand)) continue
             val candVec = itemVectors[cand.id] ?: continue
             val cos = HybridMemoryRetriever.dotProduct(sourceVec, candVec)
-            if (cos < ECHO_MIN_COSINE) continue
+            if (!ConnectionSignalEvaluator.isFiniteCosine(cos) || cos < ECHO_MIN_COSINE) continue
 
-            val candEntities = cand.entities.mapNotNull { EntityIndexEngine.normalizeKey(it).ifEmpty { null } }.toSet()
-            val candConcepts = cand.concepts.map { it.trim().lowercase() }.filter { it.length >= 2 }.toSet()
-            val sharedEntityKeys = sourceEntities.intersect(candEntities)
-            val sharedConcepts = sourceConcepts.intersect(candConcepts)
+            val corr = ConnectionSignalEvaluator.computePairCorroboration(
+                a = source,
+                b = cand,
+                ubiquitousEntities = ubiquitousEntities,
+                ubiquitousConcepts = ubiquitousConcepts
+            )
             val candTimeMs = cand.createdAt?.toDate()?.time ?: 0L
             val daysApart = if (sourceTimeMs > 0L && candTimeMs > 0L) {
                 abs(sourceTimeMs - candTimeMs) / DAY_MS
@@ -118,7 +135,7 @@ object CorpusNeighborhoodEngine {
             val isCrossCluster = sourceCatId != null && candCatId != null && sourceCatId != candCatId
             val isCrossFormatEraEcho = source.captureTypeEnum() != cand.captureTypeEnum() &&
                 daysApart >= 30.0 &&
-                sharedConcepts.isEmpty()
+                corr.sharedConcepts.isEmpty()
 
             when {
                 cos >= DUPLICATE_MIN_COSINE -> {
@@ -126,8 +143,9 @@ object CorpusNeighborhoodEngine {
                         tier = NeighborTier.POSSIBLE_DUPLICATE,
                         source = source,
                         cand = cand,
-                        sharedEntityKeys = sharedEntityKeys,
-                        sharedConcepts = sharedConcepts,
+                        sharedEntityKeys = corr.sharedEntities,
+                        sharedConcepts = corr.sharedConcepts,
+                        sharedTokens = corr.sharedDistinctiveTokens,
                         daysApart = daysApart,
                         categoriesById = categoriesById
                     )
@@ -141,13 +159,16 @@ object CorpusNeighborhoodEngine {
                     )
                 }
 
-                cos >= RELATED_MIN_COSINE -> {
+                (cos >= RELATED_MIN_COSINE ||
+                    (cos >= CORROBORATED_RELATED_MIN_COSINE && corr.hasStrongCorroboration && !isCrossCluster)) &&
+                    ConnectionSignalEvaluator.exceedsLocalBaseline(cos, baselineMedian, RELATED_BASELINE_MARGIN) -> {
                     val rationale = buildRationale(
                         tier = NeighborTier.CLOSELY_RELATED,
                         source = source,
                         cand = cand,
-                        sharedEntityKeys = sharedEntityKeys,
-                        sharedConcepts = sharedConcepts,
+                        sharedEntityKeys = corr.sharedEntities,
+                        sharedConcepts = corr.sharedConcepts,
+                        sharedTokens = corr.sharedDistinctiveTokens,
                         daysApart = daysApart,
                         categoriesById = categoriesById
                     )
@@ -157,22 +178,26 @@ object CorpusNeighborhoodEngine {
                             tier = NeighborTier.CLOSELY_RELATED,
                             cosineSimilarity = cos,
                             rationale = rationale
-                        ) to (cos.toDouble() + sharedEntityKeys.size * 0.04)
+                        ) to (cos.toDouble() + corr.signalStrengthBonus)
                     )
                 }
 
-                cos in ECHO_MIN_COSINE..ECHO_MAX_COSINE && (isCrossCluster || isCrossFormatEraEcho) -> {
-                    // Require slightly higher floor when uncategorized so random noise stays out
-                    if (!isCrossCluster && cos < 0.38f) continue
-                    val eraLift = (daysApart / 90.0).coerceAtMost(0.08)
-                    val zeroOverlapLift = if (sharedConcepts.isEmpty()) 0.06 else 0.0
-                    val rankScore = cos.toDouble() + eraLift + zeroOverlapLift
+                cos in ECHO_MIN_COSINE..ECHO_MAX_COSINE &&
+                    (isCrossCluster || isCrossFormatEraEcho) &&
+                    !ConnectionSignalEvaluator.isLikelyDuplicate(source, cand, cos) -> {
+                    if (!isCrossCluster && cos < ECHO_UNCAT_MIN_COSINE) continue
+                    if (!ConnectionSignalEvaluator.exceedsLocalBaseline(cos, baselineMedian, ECHO_BASELINE_MARGIN)) continue
+                    if (!corr.hasStrongCorroboration && cos < ECHO_UNCORROBORATED_MIN_COSINE) continue
+
+                    val eraLift = (daysApart / 90.0).coerceAtMost(0.06)
+                    val rankScore = cos.toDouble() + corr.signalStrengthBonus + eraLift
                     val rationale = buildRationale(
                         tier = NeighborTier.CROSS_DOMAIN_ECHO,
                         source = source,
                         cand = cand,
-                        sharedEntityKeys = sharedEntityKeys,
-                        sharedConcepts = sharedConcepts,
+                        sharedEntityKeys = corr.sharedEntities,
+                        sharedConcepts = corr.sharedConcepts,
+                        sharedTokens = corr.sharedDistinctiveTokens,
                         daysApart = daysApart,
                         categoriesById = categoriesById
                     )
@@ -186,13 +211,17 @@ object CorpusNeighborhoodEngine {
                     )
                 }
 
-                (sourceCatId == null || candCatId == null) && cos >= UNCAT_RELATED_MIN_COSINE -> {
+                (sourceCatId == null || candCatId == null) &&
+                    cos >= UNCAT_RELATED_MIN_COSINE &&
+                    ConnectionSignalEvaluator.exceedsLocalBaseline(cos, baselineMedian, RELATED_BASELINE_MARGIN) &&
+                    (corr.hasStrongCorroboration || cos >= UNCAT_UNCORROBORATED_MIN_COSINE || itemVectors.size < 8) -> {
                     val rationale = buildRationale(
                         tier = NeighborTier.CLOSELY_RELATED,
                         source = source,
                         cand = cand,
-                        sharedEntityKeys = sharedEntityKeys,
-                        sharedConcepts = sharedConcepts,
+                        sharedEntityKeys = corr.sharedEntities,
+                        sharedConcepts = corr.sharedConcepts,
+                        sharedTokens = corr.sharedDistinctiveTokens,
                         daysApart = daysApart,
                         categoriesById = categoriesById
                     )
@@ -202,7 +231,7 @@ object CorpusNeighborhoodEngine {
                             tier = NeighborTier.CLOSELY_RELATED,
                             cosineSimilarity = cos,
                             rationale = rationale
-                        ) to cos.toDouble()
+                        ) to (cos.toDouble() + corr.signalStrengthBonus)
                     )
                 }
             }
@@ -224,23 +253,47 @@ object CorpusNeighborhoodEngine {
         categoriesById: Map<String, SmartCategory>,
         maxRelated: Int
     ): ItemNeighborhood {
-        val sourceEntities = source.entities.mapNotNull { EntityIndexEngine.normalizeKey(it).ifEmpty { null } }.toSet()
-        val sourceConcepts = source.concepts.map { it.trim().lowercase() }.filter { it.length >= 2 }.toSet()
-        val sourceTokens = LocalMemoryRetriever.tokenize("${source.title} ${source.userWhisper.orEmpty()}").toSet()
+        val (ubiquitousEntities, ubiquitousConcepts) = ConnectionSignalEvaluator.computeUbiquitousKeys(archive)
         val sourceTimeMs = source.createdAt?.toDate()?.time ?: 0L
 
-        val scored = mutableListOf<Pair<SemanticNeighbor, Double>>()
-        for (cand in archive) {
-            if (cand.id == source.id || cand.id in excludedIds) continue
-            val candEntities = cand.entities.mapNotNull { EntityIndexEngine.normalizeKey(it).ifEmpty { null } }.toSet()
-            val candConcepts = cand.concepts.map { it.trim().lowercase() }.filter { it.length >= 2 }.toSet()
-            val sharedEntities = sourceEntities.intersect(candEntities)
-            val sharedConcepts = sourceConcepts.intersect(candConcepts)
-            val candTokens = LocalMemoryRetriever.tokenize("${cand.title} ${cand.userWhisper.orEmpty()}").toSet()
-            val sharedTokens = sourceTokens.intersect(candTokens)
+        // IDF weighting across archive so common words/tags cannot dominate lexical fallback
+        val tokenDf = HashMap<String, Int>()
+        val substantiveArchive = archive.filter { ConnectionSignalEvaluator.isSubstantiveForConnections(it) }
+        val totalDocs = substantiveArchive.size.coerceAtLeast(1).toDouble()
+        for (item in substantiveArchive) {
+            ConnectionSignalEvaluator.distinctiveContentTokens(item).forEach { tok ->
+                tokenDf[tok] = (tokenDf[tok] ?: 0) + 1
+            }
+        }
 
-            val score = sharedEntities.size * 2.2 + sharedConcepts.size * 1.4 + sharedTokens.size * 0.45
-            if (score < 1.35) continue
+        val scored = mutableListOf<Pair<SemanticNeighbor, Double>>()
+        for (cand in substantiveArchive) {
+            if (cand.id == source.id || cand.id in excludedIds) continue
+
+            val corr = ConnectionSignalEvaluator.computePairCorroboration(
+                a = source,
+                b = cand,
+                ubiquitousEntities = ubiquitousEntities,
+                ubiquitousConcepts = ubiquitousConcepts
+            )
+
+            // Require real multi-signal lexical evidence:
+            // >= 1 specific entity, OR >= 2 specific concepts, OR (1 specific concept + >= 1 distinctive token),
+            // OR >= 3 distinctive content tokens.
+            val meetsEvidenceFloor = corr.sharedEntities.isNotEmpty() ||
+                corr.sharedConcepts.size >= 2 ||
+                (corr.sharedConcepts.size == 1 && corr.sharedDistinctiveTokens.isNotEmpty()) ||
+                corr.sharedDistinctiveTokens.size >= 3
+            if (!meetsEvidenceFloor) continue
+
+            val tokenIdfScore = corr.sharedDistinctiveTokens.sumOf { tok ->
+                val df = tokenDf[tok] ?: 1
+                ln(1.0 + (totalDocs - df + 0.5) / (df + 0.5)) * 0.45
+            }
+            val score = corr.sharedEntities.size * 2.4 +
+                corr.sharedConcepts.size * 1.5 +
+                tokenIdfScore
+            if (score < 1.8) continue
 
             val candTimeMs = cand.createdAt?.toDate()?.time ?: 0L
             val daysApart = if (sourceTimeMs > 0L && candTimeMs > 0L) abs(sourceTimeMs - candTimeMs) / DAY_MS else 0.0
@@ -248,8 +301,9 @@ object CorpusNeighborhoodEngine {
                 tier = NeighborTier.CLOSELY_RELATED,
                 source = source,
                 cand = cand,
-                sharedEntityKeys = sharedEntities,
-                sharedConcepts = sharedConcepts,
+                sharedEntityKeys = corr.sharedEntities,
+                sharedConcepts = corr.sharedConcepts,
+                sharedTokens = corr.sharedDistinctiveTokens,
                 daysApart = daysApart,
                 categoriesById = categoriesById
             )
@@ -278,7 +332,8 @@ object CorpusNeighborhoodEngine {
         sharedEntityKeys: Set<String>,
         sharedConcepts: Set<String>,
         daysApart: Double,
-        categoriesById: Map<String, SmartCategory>
+        categoriesById: Map<String, SmartCategory>,
+        sharedTokens: Set<String> = emptySet()
     ): String {
         val candCluster = cand.categoryId?.let { categoriesById[it]?.name }
             ?: cand.categoryName?.trim()?.takeIf { it.isNotEmpty() }
@@ -307,27 +362,47 @@ object CorpusNeighborhoodEngine {
             }
         }
 
-        if (tier == NeighborTier.CROSS_DOMAIN_ECHO) {
-            return when {
-                candCluster != null && monthLabel != null -> "Echo from $candCluster • $monthLabel"
-                candCluster != null -> "Echo from $candCluster"
-                monthLabel != null -> "Cross-format echo • $monthLabel"
-                else -> "Echo from another corner of your archive"
+        if (sharedConcepts.isNotEmpty()) {
+            val pretty = cand.concepts
+                .filter { ConnectionSignalEvaluator.normalizeSpecificConcept(it) in sharedConcepts }
+                .take(2)
+                .joinToString(", ")
+            if (pretty.isNotBlank()) {
+                return if (tier == NeighborTier.CROSS_DOMAIN_ECHO && candCluster != null) {
+                    "Shares $pretty • in $candCluster"
+                } else {
+                    "Shares $pretty"
+                }
             }
         }
 
-        if (sharedConcepts.isNotEmpty()) {
-            val pretty = cand.concepts
-                .filter { it.trim().lowercase() in sharedConcepts }
+        if (sharedTokens.isNotEmpty()) {
+            val topTerms = sharedTokens
+                .sortedByDescending { it.length }
                 .take(2)
                 .joinToString(", ")
-            if (pretty.isNotBlank()) return "Shares $pretty"
+            if (topTerms.isNotBlank()) {
+                return if (tier == NeighborTier.CROSS_DOMAIN_ECHO && candCluster != null) {
+                    "Both touch on $topTerms • in $candCluster"
+                } else {
+                    "Both touch on $topTerms"
+                }
+            }
+        }
+
+        if (tier == NeighborTier.CROSS_DOMAIN_ECHO) {
+            return when {
+                candCluster != null && monthLabel != null -> "Semantic echo from $candCluster • $monthLabel"
+                candCluster != null -> "Semantic echo from $candCluster"
+                monthLabel != null -> "Cross-format semantic echo • $monthLabel"
+                else -> "Strong semantic echo across domains"
+            }
         }
 
         return when {
-            candCluster != null && monthLabel != null -> "$candCluster • $monthLabel"
-            monthLabel != null -> "Similar theme • $monthLabel"
-            else -> "Similar theme in your archive"
+            candCluster != null && monthLabel != null -> "Strong semantic match in $candCluster • $monthLabel"
+            monthLabel != null -> "Strong semantic match • $monthLabel"
+            else -> "Strong semantic match in your archive"
         }
     }
 }

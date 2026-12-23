@@ -151,13 +151,16 @@ internal fun DiscoverCrossClusterBridgesCard(
                     bridge.clusterAName,
                     bridge.clusterBName
                 )
-                val subtitle = if (bridge.sharedEntities.isNotEmpty()) {
-                    stringResource(
+                val subtitle = when {
+                    bridge.sharedEntities.isNotEmpty() -> stringResource(
                         R.string.discover_bridge_shared_via,
                         bridge.sharedEntities.joinToString(", ")
                     )
-                } else {
-                    stringResource(R.string.discover_bridge_vector_match)
+                    bridge.sharedConcepts.isNotEmpty() -> stringResource(
+                        R.string.discover_bridge_shared_via,
+                        bridge.sharedConcepts.joinToString(", ")
+                    )
+                    else -> stringResource(R.string.discover_bridge_vector_match)
                 }
                 Surface(
                     onClick = { onExploreBridge(bridge) },

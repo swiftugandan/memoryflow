@@ -270,7 +270,7 @@ class AutoClassificationAiService {
                       * action: checklist, task, place to visit, thing to try/buy, or concrete decision.
                       * reflection: personal journal, quote, lesson learned, or introspective note.
                     - Be calibrated with confidence: return 0.82–0.96 for unmistakable fits, and 0.45–0.74 whenever a memory straddles two clusters or has sparse context.
-                    - Be conservative with projectRef: leave it null unless the save clearly informs that specific project.
+                    - Be strictly conservative with projectRef: leave projectRef null unless the memory concretely advances a specific decision, principle, or open question for that project (projectConfidence >= 0.72). Never write generic filler like "Relates to your project."
                 """.trimIndent(),
                 schema = schema,
                 input = content { text(prompt) }

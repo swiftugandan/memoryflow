@@ -1,6 +1,7 @@
 package com.example.domain
 
 import androidx.compose.runtime.Immutable
+import com.example.ai.ConnectionSignalEvaluator
 import com.example.ai.CorpusNeighborhoodEngine
 import com.example.ai.EntityChipUiModel
 import com.example.ai.EntityIndexEngine
@@ -50,7 +51,8 @@ data class CrossClusterBridgeInsight(
     val clusterBName: String,
     val sharedEntities: List<String>,
     val sampleItemIds: List<String>,
-    val bridgeScore: Float
+    val bridgeScore: Float,
+    val sharedConcepts: List<String> = emptyList()
 )
 
 /**
@@ -291,32 +293,39 @@ class CorpusInsightsStore(
         }
 
         /**
-         * Pure detector for recurring concepts appearing across 2+ memories, ranked by frequency,
-         * cross-cluster spread, and recency.
+         * Pure detector for high-signal recurring concepts appearing across multiple memories,
+         * excluding generic meta-concepts and overly ubiquitous tags.
          */
         fun detectRecurringThemes(
             archive: List<MemoryItem>,
             minItems: Int = 2,
             limit: Int = 6
         ): List<RecurringThemeInsight> {
-            if (archive.size < minItems) return emptyList()
+            val substantive = archive.filter { ConnectionSignalEvaluator.isSubstantiveForConnections(it) }
+            if (substantive.size < minItems) return emptyList()
+            val (_, ubiquitousConcepts) = ConnectionSignalEvaluator.computeUbiquitousKeys(substantive)
+            val effectiveMinItems = if (minItems == 2 && substantive.size >= 12) 3 else minItems
+
             val buckets = linkedMapOf<String, MutableList<MemoryItem>>()
             val displayLabels = mutableMapOf<String, String>()
-            archive.forEach { item ->
+            substantive.forEach { item ->
                 val seenInItem = mutableSetOf<String>()
                 item.concepts.forEach { raw ->
-                    val cleaned = raw.trim()
-                    val key = cleaned.lowercase()
-                    if (key.length >= 2 && seenInItem.add(key)) {
+                    val cleaned = EntityIndexEngine.cleanSurfaceLabel(raw)
+                    val key = ConnectionSignalEvaluator.normalizeSpecificConcept(raw)
+                    if (key.isNotEmpty() && key !in ubiquitousConcepts && seenInItem.add(key)) {
                         buckets.getOrPut(key) { mutableListOf() }.add(item)
                         displayLabels.putIfAbsent(key, cleaned)
                     }
                 }
             }
             return buckets.entries
-                .filter { it.value.size >= minItems }
-                .map { (key, list) ->
+                .mapNotNull { (key, list) ->
                     val clusters = list.mapNotNull { it.categoryId?.takeIf { id -> id.isNotBlank() } }.toSet()
+                    // Keep 2-item themes on larger corpora ONLY if they genuinely bridge 2+ Smart Clusters
+                    if (list.size < effectiveMinItems && !(list.size >= minItems && clusters.size >= 2)) {
+                        return@mapNotNull null
+                    }
                     val latestMs = list.maxOfOrNull { it.createdAt?.toDate()?.time ?: 0L } ?: 0L
                     RecurringThemeInsight(
                         theme = displayLabels[key] ?: key,
@@ -335,8 +344,9 @@ class CorpusInsightsStore(
         }
 
         /**
-         * Pure detector surfacing pairs of distinct Smart Clusters connected by bridge entities
-         * and/or strong cross-cluster vector similarity.
+         * Pure detector surfacing pairs of distinct Smart Clusters genuinely connected by
+         * specific bridge entities, shared specific concepts, and/or multi-pair cross-cluster
+         * vector bridges (excluding near-duplicates and ubiquitous hub entities).
          */
         fun detectCrossClusterBridges(
             archive: List<MemoryItem>,
@@ -345,42 +355,64 @@ class CorpusInsightsStore(
             itemVectors: Map<String, FloatArray>,
             limit: Int = 5
         ): List<CrossClusterBridgeInsight> {
-            if (categories.size < 2 || archive.size < 2) return emptyList()
+            val substantive = archive.filter { ConnectionSignalEvaluator.isSubstantiveForConnections(it) }
+            if (categories.size < 2 || substantive.size < 2) return emptyList()
             val catsById = categories.associateBy { it.id }
-            val itemsById = archive.associateBy { it.id }
+            val itemsById = substantive.associateBy { it.id }
+            val (ubiquitousEntities, ubiquitousConcepts) = ConnectionSignalEvaluator.computeUbiquitousKeys(substantive)
 
             data class PairAcc(
                 val sharedEntities: MutableList<String> = mutableListOf(),
+                val sharedConcepts: MutableList<String> = mutableListOf(),
                 val sampleItemIds: LinkedHashSet<String> = linkedSetOf(),
+                var vectorPairCount: Int = 0,
+                var maxEntityMentions: Int = 0,
                 var score: Float = 0f
             )
 
             val pairMap = linkedMapOf<Pair<String, String>, PairAcc>()
 
-            // Signal 1: canonical entities spanning 2+ Smart Clusters
-            entityCatalog.filter { it.isBridgeEntity }.forEach { entity ->
-                val validClusterIds = entity.clusterIds.filter { it in catsById }.sorted()
-                for (i in validClusterIds.indices) {
-                    for (j in i + 1 until validClusterIds.size) {
-                        val key = validClusterIds[i] to validClusterIds[j]
-                        val acc = pairMap.getOrPut(key) { PairAcc() }
-                        acc.sharedEntities.add(entity.displayName)
-                        entity.itemIds.take(4).forEach { id ->
-                            val item = itemsById[id]
-                            if (item != null && (item.categoryId == key.first || item.categoryId == key.second)) {
-                                acc.sampleItemIds.add(id)
+            // Signal 1: specific canonical entities spanning 2..5 Smart Clusters (inverse-spread weighted)
+            entityCatalog
+                .filter { entity ->
+                    entity.isBridgeEntity &&
+                        entity.key !in ubiquitousEntities &&
+                        (substantive.size < 10 || entity.clusterIds.size <= 5)
+                }
+                .forEach { entity ->
+                    val validClusterIds = entity.clusterIds.filter { it in catsById }.sorted()
+                    if (validClusterIds.size < 2) return@forEach
+                    val specificityWeight = 1.2f / (validClusterIds.size - 1).coerceAtLeast(1)
+                    for (i in validClusterIds.indices) {
+                        for (j in i + 1 until validClusterIds.size) {
+                            val key = validClusterIds[i] to validClusterIds[j]
+                            val acc = pairMap.getOrPut(key) { PairAcc() }
+                            acc.sharedEntities.add(entity.displayName)
+                            if (entity.count > acc.maxEntityMentions) {
+                                acc.maxEntityMentions = entity.count
                             }
+                            entity.itemIds.take(4).forEach { id ->
+                                val item = itemsById[id]
+                                if (item != null && (item.categoryId == key.first || item.categoryId == key.second)) {
+                                    acc.sampleItemIds.add(id)
+                                }
+                            }
+                            acc.score += specificityWeight
                         }
-                        acc.score += 1.0f
                     }
                 }
-            }
 
-            // Signal 2: high-cosine vector bridges across cluster boundaries (bounded sample for O(N) speed)
+            // Signal 2: high-cosine vector bridges across cluster boundaries (stratified across all clusters)
             if (itemVectors.size >= 2) {
-                val clusteredItems = archive
+                val byCluster = substantive
                     .filter { !it.categoryId.isNullOrBlank() && it.categoryId in catsById && it.id in itemVectors }
-                    .take(80)
+                    .groupBy { it.categoryId!! }
+                val clusteredItems = mutableListOf<MemoryItem>()
+                val maxPerCluster = (160 / byCluster.size.coerceAtLeast(1)).coerceIn(8, 32)
+                byCluster.values.forEach { bucket ->
+                    clusteredItems.addAll(bucket.take(maxPerCluster))
+                }
+
                 for (i in clusteredItems.indices) {
                     val a = clusteredItems[i]
                     val vecA = itemVectors[a.id] ?: continue
@@ -391,30 +423,64 @@ class CorpusInsightsStore(
                         if (catA == catB) continue
                         val vecB = itemVectors[b.id] ?: continue
                         val sim = cosineSimilarity(vecA, vecB)
-                        if (sim >= 0.72f) {
-                            val key = if (catA < catB) catA to catB else catB to catA
-                            val acc = pairMap.getOrPut(key) { PairAcc() }
-                            acc.sampleItemIds.add(a.id)
-                            acc.sampleItemIds.add(b.id)
-                            acc.score += sim
+                        if (sim < 0.76f) continue
+                        if (ConnectionSignalEvaluator.isLikelyDuplicate(a, b, sim)) continue
+
+                        val key = if (catA < catB) catA to catB else catB to catA
+                        val acc = pairMap.getOrPut(key) { PairAcc() }
+                        acc.sampleItemIds.add(a.id)
+                        acc.sampleItemIds.add(b.id)
+                        acc.vectorPairCount++
+
+                        val corr = ConnectionSignalEvaluator.computePairCorroboration(
+                            a = a,
+                            b = b,
+                            ubiquitousEntities = ubiquitousEntities,
+                            ubiquitousConcepts = ubiquitousConcepts
+                        )
+                        if (corr.sharedConcepts.isNotEmpty()) {
+                            b.concepts
+                                .filter { ConnectionSignalEvaluator.normalizeSpecificConcept(it) in corr.sharedConcepts }
+                                .take(2)
+                                .forEach { concept -> acc.sharedConcepts.add(EntityIndexEngine.cleanSurfaceLabel(concept)) }
                         }
+                        acc.score += sim + corr.signalStrengthBonus.toFloat()
                     }
                 }
             }
 
+            val isLargerCorpus = substantive.size >= 10
             return pairMap.entries
                 .mapNotNull { (pair, acc) ->
                     val catA = catsById[pair.first] ?: return@mapNotNull null
                     val catB = catsById[pair.second] ?: return@mapNotNull null
                     if (acc.sampleItemIds.isEmpty()) return@mapNotNull null
+
+                    val distinctEntities = acc.sharedEntities.distinct()
+                    val distinctConcepts = acc.sharedConcepts.distinct()
+
+                    // High-signal evidence gate: prevent single stray uncorroborated pairs on larger archives
+                    val hasStrongEvidence = if (isLargerCorpus) {
+                        distinctEntities.size >= 2 ||
+                            (distinctEntities.isNotEmpty() && (acc.maxEntityMentions >= 3 || acc.vectorPairCount >= 1)) ||
+                            acc.vectorPairCount >= 2 ||
+                            (acc.vectorPairCount >= 1 && distinctConcepts.isNotEmpty())
+                    } else {
+                        distinctEntities.isNotEmpty() ||
+                            acc.vectorPairCount >= 2 ||
+                            (acc.vectorPairCount >= 1 && distinctConcepts.isNotEmpty())
+                    }
+                    if (!hasStrongEvidence) return@mapNotNull null
+
                     CrossClusterBridgeInsight(
                         clusterAId = catA.id,
                         clusterAName = catA.name,
                         clusterBId = catB.id,
                         clusterBName = catB.name,
-                        sharedEntities = acc.sharedEntities.distinct().take(4),
+                        sharedEntities = distinctEntities.take(4),
                         sampleItemIds = acc.sampleItemIds.take(4),
-                        bridgeScore = acc.score
+                        bridgeScore = acc.score,
+                        sharedConcepts = distinctConcepts.take(3)
                     )
                 }
                 .sortedByDescending { it.bridgeScore }

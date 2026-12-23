@@ -1,9 +1,13 @@
 package com.example.domain
 
 import androidx.compose.runtime.Immutable
+import com.example.ai.ConnectionSignalEvaluator
+import com.example.ai.CorpusNeighborhoodEngine
 import com.example.ai.EntityIndexEngine
 import com.example.ai.EntitySummary
 import com.example.ai.HybridMemoryRetriever
+import com.example.ai.LocalMemoryRetriever
+import com.example.ai.NeighborTier
 import com.example.data.CaptureType
 import com.example.data.MemoryCollision
 import com.example.data.MemoryItem
@@ -43,8 +47,8 @@ data class DailyDotCardModel(
 )
 
 /**
- * Pure Kotlin deterministic engine producing a calm, date-seeded queue of "Daily Dot" insight cards
- * for HomeScreen with zero extra LLM calls.
+ * Pure Kotlin deterministic engine producing a calm, date-seeded queue of high-signal "Daily Dot"
+ * insight cards for HomeScreen with zero extra LLM calls.
  *
  * Strictly API 24-safe (`java.util.Calendar` + `TimeZone`, no `java.time` desugaring dependency).
  */
@@ -57,10 +61,14 @@ object DailyDotEngine {
     private const val KEEP_BULK_SPIKE_THRESHOLD = 10
     private const val KEEP_BULK_WINDOW_MS = 120_000L
     private const val TIME_CAPSULE_MIN_AGE_DAYS = 45
-    private const val TIME_CAPSULE_MIN_COSINE = 0.42f
+    private const val TIME_CAPSULE_MIN_COSINE = 0.50f
+    private const val TIME_CAPSULE_UNCORROBORATED_MIN_COSINE = 0.58f
     private const val TIME_CAPSULE_MAX_COSINE = 0.78f
+    private const val TIME_CAPSULE_BASELINE_MARGIN = 0.14f
     private const val PROJECT_BRIDGE_WINDOW_DAYS = 14
-    private const val PROJECT_BRIDGE_MIN_COSINE = 0.48f
+    private const val PROJECT_BRIDGE_MIN_COSINE = 0.56f
+    private const val PROJECT_BRIDGE_UNCORROBORATED_MIN_COSINE = 0.64f
+    private const val PROJECT_BRIDGE_BASELINE_MARGIN = 0.14f
     private const val DAY_MS = 86_400_000L
 
     /**
@@ -95,13 +103,25 @@ object DailyDotEngine {
 
         val dayKey = dayKeyFor(nowMs, timeZone)
         val itemsById = archive.associateBy { it.id }
+        val catsById = smartCategories.associateBy { it.id }
+        val (ubiquitousEntities, ubiquitousConcepts) = ConnectionSignalEvaluator.computeUbiquitousKeys(archive)
         val queue = mutableListOf<DailyDotCardModel>()
 
         buildCollisionSpark(collisions, itemsById, dayKey)?.let { queue.add(it) }
-        buildTopicMomentum(archive, projects, nowMs, timeZone, dayKey)?.let { queue.add(it) }
-        buildTimeCapsuleEcho(archive, itemVectors, nowMs, dayKey)?.let { queue.add(it) }
+        buildTopicMomentum(archive, projects, ubiquitousEntities, ubiquitousConcepts, nowMs, timeZone, dayKey)?.let {
+            queue.add(it)
+        }
+        buildTimeCapsuleEcho(
+            archive = archive,
+            itemVectors = itemVectors,
+            categoriesById = catsById,
+            ubiquitousEntities = ubiquitousEntities,
+            ubiquitousConcepts = ubiquitousConcepts,
+            nowMs = nowMs,
+            dayKey = dayKey
+        )?.let { queue.add(it) }
         buildProjectBridge(archive, projects, itemVectors, nowMs, dayKey)?.let { queue.add(it) }
-        buildBridgeEntitySpotlight(entityCatalog, dayKey)?.let { queue.add(it) }
+        buildBridgeEntitySpotlight(entityCatalog, archive.size, ubiquitousEntities, dayKey)?.let { queue.add(it) }
 
         return queue.filter { it.id !in dismissedIdsToday }
     }
@@ -115,7 +135,9 @@ object DailyDotEngine {
             !c.dismissed &&
                 c.itemAId in itemsById &&
                 c.itemBId in itemsById &&
-                c.headline.isNotBlank()
+                c.itemAId != c.itemBId &&
+                c.headline.isNotBlank() &&
+                ConnectionSignalEvaluator.isHighSignalRationale(c.synthesis, minLength = 24)
         } ?: return null
 
         val itemA = itemsById[active.itemAId] ?: return null
@@ -141,6 +163,8 @@ object DailyDotEngine {
     private fun buildTopicMomentum(
         archive: List<MemoryItem>,
         projects: List<ProjectLens>,
+        ubiquitousEntities: Set<String>,
+        ubiquitousConcepts: Set<String>,
         nowMs: Long,
         timeZone: TimeZone,
         dayKey: Int
@@ -160,6 +184,7 @@ object DailyDotEngine {
             .keys
 
         val eligibleRecent = recentAll.filter { item ->
+            if (!ConnectionSignalEvaluator.isSubstantiveForConnections(item)) return@filter false
             if (item.captureTypeEnum() != CaptureType.KEEP) return@filter true
             val ts = item.createdAt?.toDate()?.time ?: return@filter false
             (ts / KEEP_BULK_WINDOW_MS) !in bulkSpikeBuckets
@@ -181,10 +206,17 @@ object DailyDotEngine {
             val itemDay = dayKeyFor(ts, timeZone)
             val seenKeys = HashSet<String>()
 
-            val labels = item.concepts + item.entities
-            for (raw in labels) {
+            for (raw in item.concepts) {
+                val key = ConnectionSignalEvaluator.normalizeSpecificConcept(raw)
+                if (key.isEmpty() || key in ubiquitousConcepts || !seenKeys.add(key)) continue
+                val clean = EntityIndexEngine.cleanSurfaceLabel(raw)
+                val bucket = buckets.getOrPut(key) { TopicBucket(clean) }
+                bucket.items.add(item)
+                bucket.distinctDays.add(itemDay)
+            }
+            for (raw in item.entities) {
                 val key = EntityIndexEngine.normalizeKey(raw)
-                if (key.isEmpty() || !seenKeys.add(key)) continue
+                if (key.isEmpty() || key in ubiquitousEntities || !seenKeys.add(key)) continue
                 val clean = EntityIndexEngine.cleanSurfaceLabel(raw)
                 val bucket = buckets.getOrPut(key) { TopicBucket(clean) }
                 bucket.items.add(item)
@@ -223,17 +255,24 @@ object DailyDotEngine {
     private fun buildTimeCapsuleEcho(
         archive: List<MemoryItem>,
         itemVectors: Map<String, FloatArray>,
+        categoriesById: Map<String, SmartCategory>,
+        ubiquitousEntities: Set<String>,
+        ubiquitousConcepts: Set<String>,
         nowMs: Long,
         dayKey: Int
     ): DailyDotCardModel? {
         if (itemVectors.size < 2) return null
 
         val oldCutoffMs = nowMs - TIME_CAPSULE_MIN_AGE_DAYS * DAY_MS
-        val recentFive = archive.take(5).filter { it.id in itemVectors }
+        val recentFive = archive
+            .filter { it.id in itemVectors && ConnectionSignalEvaluator.isSubstantiveForConnections(it) }
+            .take(5)
         val olderPool = archive
             .filter { item ->
                 val ts = item.createdAt?.toDate()?.time ?: 0L
-                ts in 1L..oldCutoffMs && item.id in itemVectors
+                ts in 1L..oldCutoffMs &&
+                    item.id in itemVectors &&
+                    ConnectionSignalEvaluator.isSubstantiveForConnections(item)
             }
             .take(150)
 
@@ -242,27 +281,65 @@ object DailyDotEngine {
         data class EchoCandidate(
             val recent: MemoryItem,
             val old: MemoryItem,
-            val cosine: Float,
-            val ageMonths: Int
+            val score: Double,
+            val ageMonths: Int,
+            val rationale: String
         )
 
         val candidates = mutableListOf<EchoCandidate>()
         for (recent in recentFive) {
             val rVec = itemVectors[recent.id] ?: continue
+            val baselineMedian = ConnectionSignalEvaluator.computeLocalBaselineCosine(
+                sourceId = recent.id,
+                sourceVec = rVec,
+                itemVectors = itemVectors
+            )
             for (old in olderPool) {
                 if (old.id == recent.id) continue
+                if (old.id in recent.relatedItemIds || recent.id in old.relatedItemIds) continue
                 val oVec = itemVectors[old.id] ?: continue
                 val cos = HybridMemoryRetriever.dotProduct(rVec, oVec)
+                if (!ConnectionSignalEvaluator.isFiniteCosine(cos)) continue
                 if (cos < TIME_CAPSULE_MIN_COSINE || cos > TIME_CAPSULE_MAX_COSINE) continue
+                if (!ConnectionSignalEvaluator.exceedsLocalBaseline(cos, baselineMedian, TIME_CAPSULE_BASELINE_MARGIN)) continue
+                if (ConnectionSignalEvaluator.isLikelyDuplicate(recent, old, cos)) continue
+
+                val corr = ConnectionSignalEvaluator.computePairCorroboration(
+                    a = recent,
+                    b = old,
+                    ubiquitousEntities = ubiquitousEntities,
+                    ubiquitousConcepts = ubiquitousConcepts
+                )
+                if (!corr.hasStrongCorroboration && cos < TIME_CAPSULE_UNCORROBORATED_MIN_COSINE) continue
+
                 val oldMs = old.createdAt?.toDate()?.time ?: 0L
-                val months = (((nowMs - oldMs) / DAY_MS) / 30L).toInt().coerceAtLeast(1)
-                candidates.add(EchoCandidate(recent, old, cos, months))
+                val daysApart = ((nowMs - oldMs) / DAY_MS).coerceAtLeast(1L).toDouble()
+                val months = (daysApart / 30.0).toInt().coerceAtLeast(1)
+                val whyLink = CorpusNeighborhoodEngine.buildRationale(
+                    tier = NeighborTier.CLOSELY_RELATED,
+                    source = recent,
+                    cand = old,
+                    sharedEntityKeys = corr.sharedEntities,
+                    sharedConcepts = corr.sharedConcepts,
+                    sharedTokens = corr.sharedDistinctiveTokens,
+                    daysApart = daysApart,
+                    categoriesById = categoriesById
+                )
+                candidates.add(
+                    EchoCandidate(
+                        recent = recent,
+                        old = old,
+                        score = cos.toDouble() + corr.signalStrengthBonus,
+                        ageMonths = months,
+                        rationale = whyLink
+                    )
+                )
             }
         }
         if (candidates.isEmpty()) return null
 
         val topDistinct = candidates
-            .sortedByDescending { it.cosine }
+            .sortedByDescending { it.score }
             .distinctBy { it.old.id }
             .take(3)
         val picked = topDistinct[abs(dayKey) % topDistinct.size]
@@ -271,13 +348,20 @@ object DailyDotEngine {
         } else {
             "${picked.ageMonths}mo ago"
         }
+        val bodyText = if (picked.rationale.isNotBlank() &&
+            !picked.rationale.startsWith("Strong semantic match")
+        ) {
+            "${picked.rationale} — pairs with \"${picked.recent.title}\"."
+        } else {
+            "Pairs with \"${picked.recent.title}\" across time."
+        }
 
         return DailyDotCardModel(
             id = "echo:${picked.recent.id}:${picked.old.id}:$dayKey",
             kind = DailyDotKind.TIME_CAPSULE_ECHO,
             eyebrow = "ECHO FROM ${ageLabel.uppercase()}",
             headline = "\"${picked.old.title}\" echoes a recent save",
-            body = "Pairs with \"${picked.recent.title}\" across time.",
+            body = bodyText,
             primaryCtaLabel = "Compare in Chat",
             secondaryCtaLabel = "Open memory",
             primaryItemId = picked.old.id,
@@ -302,13 +386,19 @@ object DailyDotEngine {
 
         val cutoffMs = nowMs - PROJECT_BRIDGE_WINDOW_DAYS * DAY_MS
         val recentUnpinned = archive
-            .filter { (it.createdAt?.toDate()?.time ?: 0L) >= cutoffMs && it.id in itemVectors }
+            .filter {
+                (it.createdAt?.toDate()?.time ?: 0L) >= cutoffMs &&
+                    it.id in itemVectors &&
+                    ConnectionSignalEvaluator.isSubstantiveForConnections(it)
+            }
             .take(20)
         if (recentUnpinned.isEmpty()) return null
 
+        val itemsById = archive.associateBy { it.id }
+
         var bestProject: ProjectLens? = null
         var bestItem: MemoryItem? = null
-        var bestScore = PROJECT_BRIDGE_MIN_COSINE
+        var bestScore = 0.0
 
         for (project in activeProjects) {
             val linkedIds = (project.pinnedItemIds + project.matchedItemIds).distinct()
@@ -317,12 +407,46 @@ object DailyDotEngine {
             val centroid = averageAndNormalize(linkedVecs) ?: continue
             val linkedSet = linkedIds.toSet()
 
+            val projectTokens = buildSet {
+                addAll(LocalMemoryRetriever.tokenize(HybridMemoryRetriever.buildProjectQueryText(project)))
+                linkedIds.mapNotNull { itemsById[it] }.forEach { linked ->
+                    addAll(ConnectionSignalEvaluator.distinctiveContentTokens(linked))
+                    linked.concepts.mapNotNull { ConnectionSignalEvaluator.normalizeSpecificConcept(it).ifEmpty { null } }
+                        .forEach(::add)
+                    linked.entities.mapNotNull { EntityIndexEngine.normalizeKey(it).ifEmpty { null } }
+                        .forEach(::add)
+                }
+            }
+
             for (item in recentUnpinned) {
                 if (item.id in linkedSet) continue
+                if (item.suggestedProjectId == project.id) continue
                 val vec = itemVectors[item.id] ?: continue
                 val cos = HybridMemoryRetriever.dotProduct(vec, centroid)
-                if (cos > bestScore) {
-                    bestScore = cos
+                if (!ConnectionSignalEvaluator.isFiniteCosine(cos) || cos < PROJECT_BRIDGE_MIN_COSINE) continue
+
+                val baselineMedian = ConnectionSignalEvaluator.computeLocalBaselineCosine(
+                    sourceId = item.id,
+                    sourceVec = vec,
+                    itemVectors = itemVectors
+                )
+                if (!ConnectionSignalEvaluator.exceedsLocalBaseline(cos, baselineMedian, PROJECT_BRIDGE_BASELINE_MARGIN)) {
+                    continue
+                }
+
+                val itemKeys = buildSet {
+                    addAll(ConnectionSignalEvaluator.distinctiveContentTokens(item))
+                    item.concepts.mapNotNull { ConnectionSignalEvaluator.normalizeSpecificConcept(it).ifEmpty { null } }
+                        .forEach(::add)
+                    item.entities.mapNotNull { EntityIndexEngine.normalizeKey(it).ifEmpty { null } }
+                        .forEach(::add)
+                }
+                val sharedCount = itemKeys.intersect(projectTokens).size
+                if (sharedCount == 0 && cos < PROJECT_BRIDGE_UNCORROBORATED_MIN_COSINE) continue
+
+                val score = cos.toDouble() + (sharedCount.coerceAtMost(4) * 0.03)
+                if (score > bestScore) {
+                    bestScore = score
                     bestProject = project
                     bestItem = item
                 }
@@ -348,10 +472,17 @@ object DailyDotEngine {
 
     private fun buildBridgeEntitySpotlight(
         entityCatalog: List<EntitySummary>,
+        archiveSize: Int,
+        ubiquitousEntities: Set<String>,
         dayKey: Int
     ): DailyDotCardModel? {
         val bridgeEntities = entityCatalog
-            .filter { it.isBridgeEntity && it.count >= 3 }
+            .filter { entity ->
+                entity.isBridgeEntity &&
+                    entity.count >= 3 &&
+                    entity.key !in ubiquitousEntities &&
+                    (archiveSize < 10 || entity.clusterIds.size <= 5)
+            }
             .take(4)
         if (bridgeEntities.isEmpty()) return null
 

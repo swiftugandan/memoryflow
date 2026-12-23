@@ -83,6 +83,7 @@ app/src/main/java/com/example/
 │   ├── OnDeviceTextEmbedder.kt   # Singleton MediaPipe embedder (unique temp download, MD5/SHA-256 verify, idle close)
 │   ├── SemanticIndexManager.kt   # Full-corpus Room mirror + incremental embedding + transactional `memory_edges` sync
 │   ├── HybridMemoryRetriever.kt  # RRF hybrid retrieval (dense cosine + Room `@Fts4`/BM25)
+│   ├── ConnectionSignalEvaluator.kt # Centralized pure-JVM signal-quality gate (substance, anisotropy, corroboration, calibration)
 │   ├── CorpusNeighborhoodEngine.kt / EntityIndexEngine.kt / EmergentTaxonomyEngine.kt / LocalBridgeBackfillEngine.kt
 │   ├── MemoryAiService.kt / AutoClassificationAiService.kt # Firebase AI Logic (Gemini)
 │   └── agent/                    # Modular AgentX: WorldChatAgent, ChatToolRegistry, ChatToolDeclarations, GroundingContextBuilder
@@ -99,7 +100,7 @@ app/src/main/java/com/example/
     ├── coordinators/             # AccountData, AutoClassification, Capture, ChatSession, Insights, PendingDelete, ProjectsAndCollisions
     ├── navigation/               # Type-safe `@Serializable` routes (`HomeRoute`, `ArchiveRoute(...)`, etc.)
     ├── shell/                    # MemoryFlowAppShell, MemoryFlowShellOverlays, AdaptiveTwoPaneHosts, DetailDestinationHosts, DailyDotActionRouter
-    ├── components/               # CaptureSheetContent (+ `capture/`), ClassificationComponents/Dialogs, MemoryVisuals, EntityDirectorySheet, DailyDotCard
+    ├── components/               # CaptureSheetContent (+ `capture/`), ClassificationComponents/Dialogs, MemoryVisuals, MemoryThumbnailLoader (`CompositionLocal`), EntityDirectorySheet, DailyDotCard
     ├── screens/                  # Home (+ `home/`), Archive (+ `archive/`), ItemDetail (+ `itemdetail/`), Projects, ProjectDetail (+ `projectdetail/`), Discover (+ `discover/`), ChatWorld (+ `chat/`), Settings (+ `settings/`), AuthScreen
     └── theme/                    # Material 3 Color, Theme (`LocalMemoryFlowColors`), Type
 ```
@@ -136,7 +137,7 @@ Firestore’s live listener (`.orderBy("createdAt", DESC).limit(500)`) updates R
 
 ## 5. Hybrid Intelligence, Insights & Adaptive UI
 
-- **`CorpusInsightsStore`:** Runs on `Dispatchers.Default` with full-corpus signature hashing for its 32-entry Neighborhood LRU cache, persisted `memory_edges` consultation, canonical `entityCatalog`, `dailyDotQueue`, and Track 2/3 `recurringThemes` + `crossClusterBridges` surfaced on `DiscoverScreen`.
+- **`ConnectionSignalEvaluator` & `CorpusInsightsStore`:** All on-device and Gemini-authored connection pipelines share `ConnectionSignalEvaluator` to filter non-substantive stubs, generic stop-concepts/entities, near-duplicates, dense-corpus embedding anisotropy, generic boilerplate rationales, and ungrounded project auto-routing. `CorpusInsightsStore` runs on `Dispatchers.Default` with full-corpus signature hashing for its 32-entry Neighborhood LRU cache, persisted `memory_edges` consultation, canonical `entityCatalog`, `dailyDotQueue`, and Track 2/3 `recurringThemes` + `crossClusterBridges` surfaced on `DiscoverScreen`.
 - **Modular AgentX (`ai/agent/`):** `WorldChatAgent` coordinates `ChatToolRegistry`, `ChatToolDeclarations`, and `GroundingContextBuilder` for bounded tool-calling, Turn-0 anchor pinning, and streaming synthesis.
 - **Lifecycle-Safe Listeners & Adaptive Layout:** Listeners use `SharingStarted.WhileSubscribed(5_000)` + `collectAsStateWithLifecycle()`. `MemoryFlowAppShell` adapts between `NavigationBar` (compact) and `NavigationRail` + two-pane List-Detail (`AdaptiveTwoPaneHosts`) on expanded screens (`>= 600.dp`).
 

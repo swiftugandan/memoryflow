@@ -55,6 +55,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.ai.ConnectionSignalEvaluator
+import com.example.data.EnrichmentStatus
 import com.example.data.MemoryCollision
 import com.example.data.MemoryItem
 import com.example.data.UiState
@@ -85,14 +87,20 @@ fun DiscoverScreen(
         ((collisionsState as? UiState.Success)?.data.orEmpty()).filter { !it.dismissed }
     }
     val itemsById = remember(allItems) { allItems.associateBy { it.id } }
+    val enrichedSubstantiveCount = remember(allItems) {
+        allItems.count {
+            it.enrichmentStatusEnum() == EnrichmentStatus.ENRICHED &&
+                ConnectionSignalEvaluator.isSubstantiveForConnections(it)
+        }
+    }
     var autoTriggered by remember { mutableStateOf(false) }
 
-    // Proactively generate a Weekly Collision when the user has >=2 saved memories and none yet
-    LaunchedEffect(collisionsState, allItems.size) {
+    // Proactively generate a Weekly Collision once at least 2 enriched substantive memories exist
+    LaunchedEffect(collisionsState, enrichedSubstantiveCount) {
         if (!autoTriggered &&
             collisionsState is UiState.Success &&
             collisionsState.data.isEmpty() &&
-            allItems.size >= 2 &&
+            enrichedSubstantiveCount >= 2 &&
             !isGenerating
         ) {
             autoTriggered = true

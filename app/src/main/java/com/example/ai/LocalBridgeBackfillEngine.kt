@@ -15,13 +15,17 @@ data class LocalBridgePatch(
 /**
  * Pure Kotlin local-vector bridge backfill engine for Google Keep imports.
  * Closes the graph isolation gap where Keep batch enrichment writes empty `relatedItemIds`,
- * using zero LLM calls and obeying Firestore's `relatedItemIds <= 6` cap.
+ * using zero LLM calls while strictly gating on high-signal similarity, corroboration,
+ * candidate substance, anisotropy baselines, and target hubness limits.
  */
 object LocalBridgeBackfillEngine {
 
-    const val MIN_BRIDGE_COSINE = 0.48f
-    const val NEAR_IDENTICAL_COSINE = 0.96f
-    const val MAX_LOCAL_BRIDGES = 3
+    const val MIN_BRIDGE_COSINE = 0.56f
+    const val UNCORROBORATED_MIN_BRIDGE_COSINE = 0.62f
+    const val NEAR_IDENTICAL_COSINE = 0.93f
+    const val MAX_LOCAL_BRIDGES = 2
+    private const val BASELINE_MARGIN = 0.16f
+    private const val MAX_INCOMING_PER_TARGET = 4
     private const val MIN_SUMMARY_LEN = 40
     private const val MIN_RAW_TEXT_LEN = 80
     private const val RECENT_EDIT_GUARD_MS = 60_000L
@@ -35,9 +39,11 @@ object LocalBridgeBackfillEngine {
         if (item.captureTypeEnum() != CaptureType.KEEP) return false
         if (item.enrichmentStatusEnum() != EnrichmentStatus.ENRICHED) return false
         if (item.relatedItemIds.isNotEmpty()) return false
+        val hasSpecificConcept = item.concepts.any { !ConnectionSignalEvaluator.isGenericConcept(it) }
+        val hasSpecificEntity = item.entities.any { EntityIndexEngine.normalizeKey(it).isNotEmpty() }
         return item.aiSummary.trim().length >= MIN_SUMMARY_LEN ||
-            item.concepts.isNotEmpty() ||
-            item.entities.isNotEmpty() ||
+            hasSpecificConcept ||
+            hasSpecificEntity ||
             (item.rawText?.trim()?.length ?: 0) >= MIN_RAW_TEXT_LEN
     }
 
@@ -74,15 +80,26 @@ object LocalBridgeBackfillEngine {
 
         if (candidates.isEmpty()) return emptyList()
 
+        val (ubiquitousEntities, ubiquitousConcepts) = ConnectionSignalEvaluator.computeUbiquitousKeys(archive)
+        val substantiveTargets = archive.filter { other ->
+            other.id in itemVectors &&
+                other.enrichmentStatusEnum() != EnrichmentStatus.FAILED &&
+                ConnectionSignalEvaluator.isSubstantiveForConnections(other)
+        }
+        if (substantiveTargets.size < 2) return emptyList()
+
+        val targetIncomingCounts = HashMap<String, Int>()
         val patches = mutableListOf<LocalBridgePatch>()
 
         for (source in candidates) {
             if (patches.size >= maxItems) break
             val sourceVec = itemVectors[source.id] ?: continue
-            val sourceTitleLower = source.title.trim().lowercase()
+            val baselineMedian = ConnectionSignalEvaluator.computeLocalBaselineCosine(
+                sourceId = source.id,
+                sourceVec = sourceVec,
+                itemVectors = itemVectors
+            )
             val sourceCatId = source.categoryId?.trim()?.takeIf { it.isNotEmpty() }
-            val sourceEntities = source.entities.mapNotNull { EntityIndexEngine.normalizeKey(it).ifEmpty { null } }.toSet()
-            val sourceConcepts = source.concepts.map { it.trim().lowercase() }.filter { it.length >= 2 }.toSet()
             val sourceTimeMs = source.createdAt?.toDate()?.time ?: 0L
 
             data class ScoredCandidate(
@@ -91,19 +108,26 @@ object LocalBridgeBackfillEngine {
                 val isCrossCluster: Boolean,
                 val isNonKeep: Boolean,
                 val daysApart: Double,
-                val sharedEntities: Set<String>,
-                val sharedConcepts: Set<String>
+                val corroboration: PairCorroboration
             )
 
             val pool = mutableListOf<ScoredCandidate>()
-            for (other in archive) {
+            for (other in substantiveTargets) {
                 if (other.id == source.id) continue
+                if ((targetIncomingCounts[other.id] ?: 0) >= MAX_INCOMING_PER_TARGET) continue
                 val otherVec = itemVectors[other.id] ?: continue
                 val cos = HybridMemoryRetriever.dotProduct(sourceVec, otherVec)
-                if (cos < MIN_BRIDGE_COSINE) continue
-                if (cos >= NEAR_IDENTICAL_COSINE && other.title.trim().lowercase() == sourceTitleLower) {
-                    continue
-                }
+                if (!ConnectionSignalEvaluator.isFiniteCosine(cos) || cos < MIN_BRIDGE_COSINE) continue
+                if (!ConnectionSignalEvaluator.exceedsLocalBaseline(cos, baselineMedian, BASELINE_MARGIN)) continue
+                if (ConnectionSignalEvaluator.isLikelyDuplicate(source, other, cos)) continue
+
+                val corr = ConnectionSignalEvaluator.computePairCorroboration(
+                    a = source,
+                    b = other,
+                    ubiquitousEntities = ubiquitousEntities,
+                    ubiquitousConcepts = ubiquitousConcepts
+                )
+                if (!corr.hasStrongCorroboration && cos < UNCORROBORATED_MIN_BRIDGE_COSINE) continue
 
                 val otherCatId = other.categoryId?.trim()?.takeIf { it.isNotEmpty() }
                 val isCrossCluster = sourceCatId != null && otherCatId != null && sourceCatId != otherCatId
@@ -112,8 +136,6 @@ object LocalBridgeBackfillEngine {
                 val daysApart = if (sourceTimeMs > 0L && otherTimeMs > 0L) {
                     abs(sourceTimeMs - otherTimeMs) / DAY_MS
                 } else 0.0
-                val otherEntities = other.entities.mapNotNull { EntityIndexEngine.normalizeKey(it).ifEmpty { null } }.toSet()
-                val otherConcepts = other.concepts.map { it.trim().lowercase() }.filter { it.length >= 2 }.toSet()
 
                 pool.add(
                     ScoredCandidate(
@@ -122,29 +144,32 @@ object LocalBridgeBackfillEngine {
                         isCrossCluster = isCrossCluster,
                         isNonKeep = isNonKeep,
                         daysApart = daysApart,
-                        sharedEntities = sourceEntities.intersect(otherEntities),
-                        sharedConcepts = sourceConcepts.intersect(otherConcepts)
+                        corroboration = corr
                     )
                 )
             }
 
             if (pool.isEmpty()) continue
 
-            // Pick #1 strongest pure semantic neighbor, then up to 2 diversity-weighted neighbors
+            // Pick #1 strongest signal-weighted neighbor, then up to 1 additional high-signal neighbor
             val chosen = mutableListOf<ScoredCandidate>()
-            val primary = pool.maxBy { it.cosine }
+            val primary = pool.maxBy { it.cosine.toDouble() + it.corroboration.signalStrengthBonus }
             chosen.add(primary)
 
             val remaining = pool.filter { it.item.id != primary.item.id }
                 .sortedByDescending { cand ->
-                    val crossClusterBonus = if (cand.isCrossCluster) 0.06 else 0.0
+                    val crossClusterBonus = if (cand.isCrossCluster) 0.04 else 0.0
                     val crossFormatBonus = if (cand.isNonKeep) 0.05 else 0.0
-                    val eraBonus = if (cand.daysApart >= 30.0) 0.03 else 0.0
-                    cand.cosine.toDouble() + crossClusterBonus + crossFormatBonus + eraBonus
+                    val eraBonus = if (cand.daysApart >= 30.0) 0.02 else 0.0
+                    cand.cosine.toDouble() + cand.corroboration.signalStrengthBonus + crossClusterBonus + crossFormatBonus + eraBonus
                 }
             for (cand in remaining) {
                 if (chosen.size >= MAX_LOCAL_BRIDGES) break
                 chosen.add(cand)
+            }
+
+            chosen.forEach { cand ->
+                targetIncomingCounts[cand.item.id] = (targetIncomingCounts[cand.item.id] ?: 0) + 1
             }
 
             val relatedIds = chosen.map { it.item.id }.take(MAX_LOCAL_BRIDGES)
@@ -158,8 +183,9 @@ object LocalBridgeBackfillEngine {
                     tier = tier,
                     source = source,
                     cand = cand.item,
-                    sharedEntityKeys = cand.sharedEntities,
-                    sharedConcepts = cand.sharedConcepts,
+                    sharedEntityKeys = cand.corroboration.sharedEntities,
+                    sharedConcepts = cand.corroboration.sharedConcepts,
+                    sharedTokens = cand.corroboration.sharedDistinctiveTokens,
                     daysApart = cand.daysApart,
                     categoriesById = categoriesById
                 ).take(110)
